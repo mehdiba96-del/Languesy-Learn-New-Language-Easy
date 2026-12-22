@@ -8,18 +8,26 @@ import androidx.room.migration.Migration
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.languesy.app.data.dao.ChunkCardDao
+import com.languesy.app.data.dao.ContentImportDao
 import com.languesy.app.data.dao.FsrsStateDao
 import com.languesy.app.data.dao.LanguagePackDao
 import com.languesy.app.data.dao.MistakeLogDao
 import com.languesy.app.data.dao.SpeakingTopicDao
 import com.languesy.app.data.dao.TimerScheduleDao
+import com.languesy.app.data.dao.TranscriptDao
+import com.languesy.app.data.dao.VoiceAnalysisDao
 import com.languesy.app.data.dao.VoiceNoteDao
 import com.languesy.app.data.entity.ChunkCardEntity
 import com.languesy.app.data.entity.FsrsStateEntity
+import com.languesy.app.data.entity.HighlightedChunkEntity
+import com.languesy.app.data.entity.ImportedTextEntity
 import com.languesy.app.data.entity.LanguagePackEntity
 import com.languesy.app.data.entity.MistakeLogEntity
 import com.languesy.app.data.entity.SpeakingTopicEntity
 import com.languesy.app.data.entity.TimerScheduleEntity
+import com.languesy.app.data.entity.TranscriptCorrectionLineEntity
+import com.languesy.app.data.entity.TranscriptEntryEntity
+import com.languesy.app.data.entity.VoiceAnalysisEntity
 import com.languesy.app.data.entity.VoiceNoteEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -32,9 +40,14 @@ import kotlinx.coroutines.withContext
         VoiceNoteEntity::class,
         SpeakingTopicEntity::class,
         MistakeLogEntity::class,
-        TimerScheduleEntity::class
+        TimerScheduleEntity::class,
+        ImportedTextEntity::class,
+        HighlightedChunkEntity::class,
+        TranscriptEntryEntity::class,
+        TranscriptCorrectionLineEntity::class,
+        VoiceAnalysisEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -45,12 +58,10 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun speakingTopicDao(): SpeakingTopicDao
     abstract fun mistakeLogDao(): MistakeLogDao
     abstract fun timerScheduleDao(): TimerScheduleDao
+    abstract fun contentImportDao(): ContentImportDao
+    abstract fun transcriptDao(): TranscriptDao
+    abstract fun voiceAnalysisDao(): VoiceAnalysisDao
 
-    /**
-     * Seeds metadata + 2,000 English chunks from assets/packs/en_chunks_2000.json
-     * inside a batched Room transaction on Dispatchers.IO.
-     * Preserves any existing user recordings or FSRS progress.
-     */
     suspend fun ensureSeeded(context: Context) = withContext(Dispatchers.IO) {
         if (languagePackDao().count() == 0) {
             languagePackDao().insertAll(SeedData.packs)
@@ -79,7 +90,6 @@ abstract class AppDatabase : RoomDatabase() {
             }
             withTransaction {
                 chunkCardDao().insertIgnore(cards)
-                // Insert default FSRS states only where missing
                 val existingIds = fsrsStateDao().getAllIds().toHashSet()
                 val missingStates = states.filter { it.cardId !in existingIds }
                 if (missingStates.isNotEmpty()) {
@@ -109,6 +119,88 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS imported_texts (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        packId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        bodyText TEXT NOT NULL,
+                        sourceNote TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_imported_texts_packId ON imported_texts(packId)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS highlighted_chunks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        importedTextId INTEGER NOT NULL,
+                        packId TEXT NOT NULL,
+                        chunkText TEXT NOT NULL,
+                        startIndex INTEGER NOT NULL,
+                        endIndex INTEGER NOT NULL,
+                        linkedCardId TEXT,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_highlighted_chunks_importedTextId ON highlighted_chunks(importedTextId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_highlighted_chunks_packId ON highlighted_chunks(packId)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS transcript_entries (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        packId TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        originalText TEXT NOT NULL,
+                        voiceNoteId INTEGER,
+                        createdAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_transcript_entries_packId ON transcript_entries(packId)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_transcript_entries_voiceNoteId ON transcript_entries(voiceNoteId)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS transcript_correction_lines (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        entryId INTEGER NOT NULL,
+                        lineIndex INTEGER NOT NULL,
+                        originalLine TEXT NOT NULL,
+                        correctedLine TEXT NOT NULL,
+                        errorTag TEXT NOT NULL,
+                        note TEXT NOT NULL,
+                        loggedToMistakes INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_transcript_correction_lines_entryId ON transcript_correction_lines(entryId)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS voice_analyses (
+                        voiceNoteId INTEGER PRIMARY KEY NOT NULL,
+                        totalMs INTEGER NOT NULL,
+                        speechMs INTEGER NOT NULL,
+                        pauseMs INTEGER NOT NULL,
+                        pauseCount INTEGER NOT NULL,
+                        longPauseCount INTEGER NOT NULL,
+                        avgBurstMs INTEGER NOT NULL,
+                        segmentsJson TEXT NOT NULL,
+                        analyzedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -116,7 +208,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "languesy_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

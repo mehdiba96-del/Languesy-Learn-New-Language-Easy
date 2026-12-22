@@ -37,12 +37,21 @@ import com.languesy.app.data.AppDatabase
 import com.languesy.app.data.AssetPackLoader
 import com.languesy.app.data.PrefsManager
 import com.languesy.app.data.WakeUpScript
+import com.languesy.app.data.entity.ChunkCardEntity
+import com.languesy.app.data.entity.FsrsStateEntity
+import com.languesy.app.data.entity.HighlightedChunkEntity
+import com.languesy.app.data.entity.ImportedTextEntity
+import com.languesy.app.data.entity.MistakeLogEntity
 import com.languesy.app.data.entity.TimerScheduleEntity
+import com.languesy.app.data.entity.TranscriptCorrectionLineEntity
+import com.languesy.app.data.entity.TranscriptEntryEntity
 import com.languesy.app.data.entity.VoiceNoteEntity
 import com.languesy.app.data.entity.VoiceNoteType
 import com.languesy.app.domain.fsrs.FsrsScheduler
+import com.languesy.app.playback.AudioPauseAnalyzer
 import com.languesy.app.playback.LanguesyAudioManager
 import com.languesy.app.ui.screens.BootIntroScreen
+import com.languesy.app.ui.screens.ContentImportScreen
 import com.languesy.app.ui.screens.HomeScreen
 import com.languesy.app.ui.screens.LessonsScreen
 import com.languesy.app.ui.screens.MorningTimerScreen
@@ -52,6 +61,7 @@ import com.languesy.app.ui.screens.ReviewScreen
 import com.languesy.app.ui.screens.SettingsScreen
 import com.languesy.app.ui.screens.ShadowingScreen
 import com.languesy.app.ui.screens.SpeakingDrillScreen
+import com.languesy.app.ui.screens.TranscriptCorrectionScreen
 import com.languesy.app.ui.theme.LanguesyTheme
 import com.languesy.app.ui.theme.LocalLangStrings
 import com.languesy.app.ui.theme.stringsFor
@@ -70,6 +80,8 @@ sealed interface LanguesyRoute {
     data object MorningTimer : LanguesyRoute
     data object SpeakingDrill : LanguesyRoute
     data object Lessons : LanguesyRoute
+    data object ContentImport : LanguesyRoute
+    data object TranscriptCorrection : LanguesyRoute
     data class Review(val mode: ReviewMode, val lessonNumber: Int? = null) : LanguesyRoute
     data class Shadowing(val startOnPlaylist: Boolean) : LanguesyRoute
     data object Settings : LanguesyRoute
@@ -171,6 +183,7 @@ private fun LanguesyRoot(
     var morningRecordDefault by remember { mutableStateOf(prefs.morningRecordDefault) }
     var startedLessons by remember { mutableStateOf(prefs.startedLessons) }
     var wakeUpScripts by remember { mutableStateOf<List<WakeUpScript>>(emptyList()) }
+    var selectedTranscriptEntryId by remember { mutableStateOf<Long?>(null) }
 
     var learnMinutes by remember { mutableIntStateOf(prefs.dailyLearnMinutes) }
     var practiceMinutes by remember { mutableIntStateOf(prefs.dailyPracticeMinutes) }
@@ -184,14 +197,30 @@ private fun LanguesyRoot(
     val topics by db.speakingTopicDao().observeByPack(activePackId).collectAsState(initial = emptyList())
     val drillRecordings by db.voiceNoteDao().observeByType(VoiceNoteType.SPEAKING_DRILL.name)
         .collectAsState(initial = emptyList())
+    val allAnalysesList by db.voiceAnalysisDao().observeAll().collectAsState(initial = emptyList())
+    val importedTexts by db.contentImportDao().observeTexts(activePackId).collectAsState(initial = emptyList())
+    val allHighlights by db.contentImportDao().observeAllHighlights(activePackId).collectAsState(initial = emptyList())
+    val transcriptEntries by db.transcriptDao().observeEntries(activePackId).collectAsState(initial = emptyList())
+
+    val activeTranscriptId = selectedTranscriptEntryId ?: transcriptEntries.firstOrNull()?.id
+    val activeTranscriptLines by remember(activeTranscriptId) {
+        if (activeTranscriptId != null) {
+            db.transcriptDao().observeLines(activeTranscriptId)
+        } else {
+            kotlinx.coroutines.flow.flowOf(emptyList())
+        }
+    }.collectAsState(initial = emptyList())
+
     val scheduleOrNull by db.timerScheduleDao().observeMain().collectAsState(initial = null)
     val schedule = scheduleOrNull ?: TimerScheduleEntity()
 
     val fsrsStateMap = remember(allStatesList) {
         allStatesList.associateBy { it.cardId }
     }
+    val analysesMap = remember(allAnalysesList) {
+        allAnalysesList.associateBy { it.voiceNoteId }
+    }
     val nowMs = System.currentTimeMillis()
-    // FSRS Due Review only schedules cards from lessons the user has started (defaults to Lesson 1 = 10 cards!)
     val dueCards = remember(allCards, fsrsStateMap, startedLessons, nowMs) {
         allCards.filter { card ->
             card.lessonNumber in startedLessons &&
@@ -312,6 +341,8 @@ private fun LanguesyRoot(
                         onOpenMorningTimer = { navigate(LanguesyRoute.MorningTimer) },
                         onOpenSpeakingDrill = { navigate(LanguesyRoute.SpeakingDrill) },
                         onOpenLessons = { navigate(LanguesyRoute.Lessons) },
+                        onOpenContentImport = { navigate(LanguesyRoute.ContentImport) },
+                        onOpenTranscript = { navigate(LanguesyRoute.TranscriptCorrection) },
                         onOpenReviewDue = { navigate(LanguesyRoute.Review(ReviewMode.DUE)) },
                         onOpenDifficult = { navigate(LanguesyRoute.Review(ReviewMode.DIFFICULT)) },
                         onOpenSpeedReview = { navigate(LanguesyRoute.Review(ReviewMode.SPEED)) },
@@ -349,6 +380,7 @@ private fun LanguesyRoot(
                     is LanguesyRoute.SpeakingDrill -> SpeakingDrillScreen(
                         topics = topics,
                         recordings = drillRecordings,
+                        analyses = analysesMap,
                         defaultRecordAudio = morningRecordDefault,
                         audioManager = audioManager,
                         onRequestMicPermission = onRequestMicPermission,
@@ -363,6 +395,16 @@ private fun LanguesyRoot(
                                         type = VoiceNoteType.SPEAKING_DRILL.name
                                     )
                                 )
+                            }
+                        },
+                        onAnalyzeRecording = { rec ->
+                            scope.launch(Dispatchers.IO) {
+                                val analysis = AudioPauseAnalyzer.analyze(
+                                    voiceNoteId = rec.id,
+                                    filePath = rec.filePath,
+                                    fallbackDurationMs = rec.durationMs
+                                )
+                                db.voiceAnalysisDao().upsert(analysis)
                             }
                         },
                         onMinutesLogged = { mins ->
@@ -380,6 +422,121 @@ private fun LanguesyRoot(
                             startedLessons = prefs.markLessonStarted(lessonNum)
                             onRefreshWidget()
                             navigate(LanguesyRoute.Review(ReviewMode.DUE, lessonNumber = lessonNum))
+                        },
+                        onBack = { popBack() }
+                    )
+
+                    is LanguesyRoute.ContentImport -> ContentImportScreen(
+                        importedTexts = importedTexts,
+                        highlights = allHighlights,
+                        existingPackCards = allCards,
+                        onImportText = { title, body, sourceNote ->
+                            scope.launch(Dispatchers.IO) {
+                                db.contentImportDao().insertText(
+                                    ImportedTextEntity(
+                                        packId = activePackId,
+                                        title = title,
+                                        bodyText = body,
+                                        sourceNote = sourceNote
+                                    )
+                                )
+                            }
+                        },
+                        onAddHighlight = { textId, phrase, startIdx, endIdx ->
+                            scope.launch(Dispatchers.IO) {
+                                db.contentImportDao().insertHighlight(
+                                    HighlightedChunkEntity(
+                                        importedTextId = textId,
+                                        packId = activePackId,
+                                        chunkText = phrase,
+                                        startIndex = startIdx,
+                                        endIndex = endIdx
+                                    )
+                                )
+                            }
+                        },
+                        onSaveHighlightAsFsrsCard = { hl, contextSnippet ->
+                            scope.launch(Dispatchers.IO) {
+                                val cardId = "imp_${System.currentTimeMillis()}"
+                                val now = System.currentTimeMillis()
+                                val card = ChunkCardEntity(
+                                    id = cardId,
+                                    packId = activePackId,
+                                    lessonNumber = 1,
+                                    lessonTitle = "Imported Highlights",
+                                    category = "Imported",
+                                    level = "B1",
+                                    phrase = hl.chunkText,
+                                    contextSituation = contextSnippet,
+                                    stressPattern = hl.chunkText.uppercase(),
+                                    consonantClusterTip = "Focus on natural linking and crisp final consonants.",
+                                    exampleDialogue = "A: ${hl.chunkText}.\nB: Good catch—that sounds very natural.",
+                                    iconCategory = "social",
+                                    difficulty = 2
+                                )
+                                db.chunkCardDao().insertAll(listOf(card))
+                                db.fsrsStateDao().upsert(
+                                    FsrsStateEntity(cardId = cardId, dueTimestamp = now)
+                                )
+                                db.contentImportDao().linkCard(hl.id, cardId)
+                                onRefreshWidget()
+                            }
+                        },
+                        onBack = { popBack() }
+                    )
+
+                    is LanguesyRoute.TranscriptCorrection -> TranscriptCorrectionScreen(
+                        entries = transcriptEntries,
+                        activeEntryLines = activeTranscriptLines,
+                        selectedEntryId = activeTranscriptId,
+                        onSelectEntry = { id -> selectedTranscriptEntryId = id },
+                        onCreateTranscript = { title, rawText ->
+                            scope.launch(Dispatchers.IO) {
+                                val entryId = db.transcriptDao().insertEntry(
+                                    TranscriptEntryEntity(
+                                        packId = activePackId,
+                                        title = title,
+                                        originalText = rawText
+                                    )
+                                )
+                                val lines = rawText.lines()
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                                    .mapIndexed { idx, line ->
+                                        TranscriptCorrectionLineEntity(
+                                            entryId = entryId,
+                                            lineIndex = idx,
+                                            originalLine = line
+                                        )
+                                    }
+                                if (lines.isNotEmpty()) {
+                                    db.transcriptDao().insertLines(lines)
+                                }
+                                withContext(Dispatchers.Main) {
+                                    selectedTranscriptEntryId = entryId
+                                }
+                            }
+                        },
+                        onUpdateLine = { updated ->
+                            scope.launch(Dispatchers.IO) {
+                                db.transcriptDao().updateLine(updated)
+                            }
+                        },
+                        onToggleLogMistake = { line ->
+                            scope.launch(Dispatchers.IO) {
+                                val nextLogged = !line.loggedToMistakes
+                                db.transcriptDao().updateLine(line.copy(loggedToMistakes = nextLogged))
+                                if (nextLogged) {
+                                    val desc = "[${line.errorTag}] ${line.originalLine} → ${line.correctedLine.ifBlank { line.originalLine }}"
+                                    db.mistakeLogDao().insert(
+                                        MistakeLogEntity(
+                                            packId = activePackId,
+                                            note = desc,
+                                            createdAt = System.currentTimeMillis()
+                                        )
+                                    )
+                                }
+                            }
                         },
                         onBack = { popBack() }
                     )

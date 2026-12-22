@@ -20,6 +20,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Mic
@@ -73,6 +75,8 @@ fun HomeScreen(
     onOpenMorningTimer: () -> Unit,
     onOpenSpeakingDrill: () -> Unit,
     onOpenLessons: () -> Unit,
+    onOpenContentImport: () -> Unit,
+    onOpenTranscript: () -> Unit,
     onOpenReviewDue: () -> Unit,
     onOpenDifficult: () -> Unit,
     onOpenSpeedReview: () -> Unit,
@@ -110,6 +114,22 @@ fun HomeScreen(
             tint = colors.accentBrass,
             badge = "$startedLessonsCount/200",
             onClick = onOpenLessons
+        ),
+        QuickTileItem(
+            id = "content_import",
+            title = strings.contentImport,
+            subtitle = strings.contentImportSub,
+            icon = Icons.Rounded.Description,
+            tint = colors.accentTeal,
+            onClick = onOpenContentImport
+        ),
+        QuickTileItem(
+            id = "transcript",
+            title = strings.transcriptTitle,
+            subtitle = strings.transcriptSub,
+            icon = Icons.Rounded.EditNote,
+            tint = colors.ratingHard,
+            onClick = onOpenTranscript
         ),
         QuickTileItem(
             id = "fsrs_review",

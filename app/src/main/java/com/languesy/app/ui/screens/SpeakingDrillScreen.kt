@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -51,9 +52,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.languesy.app.alarm.ChimeGenerator
 import com.languesy.app.data.entity.SpeakingTopicEntity
+import com.languesy.app.data.entity.VoiceAnalysisEntity
 import com.languesy.app.data.entity.VoiceNoteEntity
 import com.languesy.app.playback.LanguesyAudioManager
 import com.languesy.app.ui.components.AccentChip
+import com.languesy.app.ui.components.FluencyAnalysisSummary
 import com.languesy.app.ui.components.GlassCard
 import com.languesy.app.ui.components.GlassTopBar
 import com.languesy.app.ui.components.LanguesyBackground
@@ -87,10 +90,12 @@ private fun drillMinutesForStep(mode: DrillMode, stepIndex: Int): Int = when (mo
 fun SpeakingDrillScreen(
     topics: List<SpeakingTopicEntity>,
     recordings: List<VoiceNoteEntity>,
+    analyses: Map<Long, VoiceAnalysisEntity>,
     defaultRecordAudio: Boolean,
     audioManager: LanguesyAudioManager,
     onRequestMicPermission: () -> Boolean,
     onRecordingSaved: (filePath: String, durationMs: Long, sessionId: String) -> Unit,
+    onAnalyzeRecording: (VoiceNoteEntity) -> Unit,
     onMinutesLogged: (minutes: Int) -> Unit,
     onBack: () -> Unit
 ) {
@@ -108,6 +113,7 @@ fun SpeakingDrillScreen(
     var recordEnabled by remember { mutableStateOf(defaultRecordAudio) }
     var sessionStartMs by remember { mutableLongStateOf(0L) }
     var activeSessionId by remember { mutableStateOf("") }
+    var analyzingId by remember { mutableStateOf<Long?>(null) }
 
     val totalPhaseSeconds = drillMinutesForStep(selectedMode, stepIndex) * 60
     val progress = if (totalPhaseSeconds > 0) {
@@ -129,6 +135,12 @@ fun SpeakingDrillScreen(
         stepIndex = 0
         secondsRemaining = drillMinutesForStep(selectedMode, 0) * 60
         sessionStartMs = 0L
+    }
+
+    LaunchedEffect(analyses) {
+        if (analyzingId != null && analyses.containsKey(analyzingId)) {
+            analyzingId = null
+        }
     }
 
     LaunchedEffect(selectedMode, isRunning) {
@@ -402,10 +414,8 @@ fun SpeakingDrillScreen(
                         key = { it.id },
                         contentType = { "recording" }
                     ) { rec ->
-                        GlassCard(
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { audioManager.playLocalFile(rec.filePath) }
-                        ) {
+                        val analysis = analyses[rec.id]
+                        GlassCard(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -423,9 +433,30 @@ fun SpeakingDrillScreen(
                                         color = colors.accentBrass
                                     )
                                 }
-                                IconButton(onClick = { audioManager.playLocalFile(rec.filePath) }) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = colors.accentTeal)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (analysis == null) {
+                                        TextButton(
+                                            onClick = {
+                                                analyzingId = rec.id
+                                                onAnalyzeRecording(rec)
+                                            }
+                                        ) {
+                                            Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = colors.accentBrass)
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (analyzingId == rec.id) strings.analyzing else strings.analyzeFluency,
+                                                color = colors.accentBrass
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = { audioManager.playLocalFile(rec.filePath) }) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = colors.accentTeal)
+                                    }
                                 }
+                            }
+                            if (analysis != null) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                FluencyAnalysisSummary(analysis = analysis)
                             }
                         }
                     }
