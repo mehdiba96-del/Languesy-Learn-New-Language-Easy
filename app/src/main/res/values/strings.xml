@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Languesy</string>
+    <string name="app_tagline">Learn New Language Easy</string>
+    <string name="widget_label">Languesy Quick Review</string>
+    <string name="widget_due_label">cards due</string>
+    <string name="widget_morning_timer">Morning Timer</string>
+    <string name="widget_review_now">Review</string>
+    <string name="alarm_channel_name">Morning Speaking Alarm</string>
+    <string name="alarm_channel_desc">Alerts for your scheduled morning speaking sessions</string>
+    <string name="alarm_notif_title">Time to Speak — Languesy</string>
+    <string name="alarm_notif_body">Start your 1 → 5 → 10 min morning speaking loop now.</string>
+</resources>

@@ -1,0 +1,8 @@
+<resources>
+    <color name="obsidian_bg">#12151A</color>
+    <color name="obsidian_surface">#1B2028</color>
+    <color name="brass_accent">#D4A857</color>
+    <color name="teal_accent">#5BA8A0</color>
+    <color name="warm_white">#F2EFE9</color>
+    <color name="ic_launcher_bg">#161A21</color>
+</resources>

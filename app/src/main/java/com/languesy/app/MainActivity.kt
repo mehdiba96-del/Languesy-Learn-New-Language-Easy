@@ -1,0 +1,451 @@
+package com.languesy.app
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.content.ContextCompat
+import com.languesy.app.alarm.AlarmReceiver
+import com.languesy.app.alarm.MorningAlarmScheduler
+import com.languesy.app.data.AppDatabase
+import com.languesy.app.data.AppLanguage
+import com.languesy.app.data.AppThemeMode
+import com.languesy.app.data.PrefsManager
+import com.languesy.app.data.entity.TimerScheduleEntity
+import com.languesy.app.data.entity.VoiceNoteEntity
+import com.languesy.app.data.entity.VoiceNoteType
+import com.languesy.app.domain.fsrs.FsrsScheduler
+import com.languesy.app.playback.LanguesyAudioManager
+import com.languesy.app.ui.screens.BootIntroScreen
+import com.languesy.app.ui.screens.HomeScreen
+import com.languesy.app.ui.screens.MorningTimerScreen
+import com.languesy.app.ui.screens.OnboardingScreen
+import com.languesy.app.ui.screens.ReviewMode
+import com.languesy.app.ui.screens.ReviewScreen
+import com.languesy.app.ui.screens.SettingsScreen
+import com.languesy.app.ui.screens.ShadowingScreen
+import com.languesy.app.ui.theme.LanguesyTheme
+import com.languesy.app.ui.theme.LocalLangStrings
+import com.languesy.app.ui.theme.stringsFor
+import com.languesy.app.widget.LanguesyWidgetProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+sealed interface LanguesyRoute {
+    data object BootIntro : LanguesyRoute
+    data object Onboarding : LanguesyRoute
+    data object Home : LanguesyRoute
+    data object MorningTimer : LanguesyRoute
+    data class Review(val mode: ReviewMode) : LanguesyRoute
+    data class Shadowing(val startOnPlaylist: Boolean) : LanguesyRoute
+    data object Settings : LanguesyRoute
+}
+
+class MainActivity : ComponentActivity() {
+    private lateinit var audioManager: LanguesyAudioManager
+    private lateinit var prefs: PrefsManager
+    private lateinit var db: AppDatabase
+    private var pendingLaunchDest by mutableStateOf<String?>(null)
+
+    private val micPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+
+        prefs = PrefsManager(this)
+        db = AppDatabase.getInstance(this)
+        audioManager = LanguesyAudioManager(this)
+        pendingLaunchDest = intent?.getStringExtra(AlarmReceiver.EXTRA_LAUNCH_DESTINATION)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        prefs.resetDailyLoopIfNewDay(todayKey)
+
+        setContent {
+            LanguesyRoot(
+                db = db,
+                prefs = prefs,
+                audioManager = audioManager,
+                launchDestination = pendingLaunchDest,
+                onConsumeLaunchDestination = { pendingLaunchDest = null },
+                onRequestMicPermission = { ensureMicPermission() },
+                onSaveAlarm = { hour, minute, enabled, recordAudio ->
+                    if (enabled) {
+                        MorningAlarmScheduler.scheduleDaily(this, hour, minute)
+                    } else {
+                        MorningAlarmScheduler.cancel(this)
+                    }
+                },
+                onRefreshWidget = { LanguesyWidgetProvider.refreshAll(this) }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        pendingLaunchDest = intent.getStringExtra(AlarmReceiver.EXTRA_LAUNCH_DESTINATION)
+    }
+
+    private fun ensureMicPermission(): Boolean {
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+        return granted
+    }
+
+    override fun onDestroy() {
+        audioManager.release()
+        super.onDestroy()
+    }
+}
+
+@Composable
+private fun LanguesyRoot(
+    db: AppDatabase,
+    prefs: PrefsManager,
+    audioManager: LanguesyAudioManager,
+    launchDestination: String?,
+    onConsumeLaunchDestination: () -> Unit,
+    onRequestMicPermission: () -> Boolean,
+    onSaveAlarm: (hour: Int, minute: Int, enabled: Boolean, recordAudio: Boolean) -> Unit,
+    onRefreshWidget: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+
+    var uiLanguage by remember { mutableStateOf(prefs.uiLanguage) }
+    var themeMode by remember { mutableStateOf(prefs.themeMode) }
+    var l1Language by remember { mutableStateOf(prefs.l1Language) }
+    var l2Language by remember { mutableStateOf(prefs.l2Language) }
+    var activePackId by remember { mutableStateOf(prefs.activePackId) }
+    var morningRecordDefault by remember { mutableStateOf(prefs.morningRecordDefault) }
+
+    var learnMinutes by remember { mutableIntStateOf(prefs.dailyLearnMinutes) }
+    var practiceMinutes by remember { mutableIntStateOf(prefs.dailyPracticeMinutes) }
+    var applyMinutes by remember { mutableIntStateOf(prefs.dailyApplyMinutes) }
+
+    val packs by db.languagePackDao().observeAll().collectAsState(initial = emptyList())
+    val allCards by db.chunkCardDao().observeByPack(activePackId).collectAsState(initial = emptyList())
+    val difficultCards by db.chunkCardDao().observeDifficultByPack(activePackId).collectAsState(initial = emptyList())
+    val completedCards by db.chunkCardDao().observeCompletedByPack(activePackId).collectAsState(initial = emptyList())
+    val allStatesList by db.fsrsStateDao().observeAll().collectAsState(initial = emptyList())
+    val topics by db.speakingTopicDao().observeByPack(activePackId).collectAsState(initial = emptyList())
+    val scheduleOrNull by db.timerScheduleDao().observeMain().collectAsState(initial = null)
+    val schedule = scheduleOrNull ?: TimerScheduleEntity()
+
+    val fsrsStateMap = remember(allStatesList) {
+        allStatesList.associateBy { it.cardId }
+    }
+    val nowMs = System.currentTimeMillis()
+    val dueCards = remember(allCards, fsrsStateMap, nowMs) {
+        allCards.filter { card ->
+            val st = fsrsStateMap[card.id]
+            st == null || st.dueTimestamp <= nowMs
+        }
+    }
+
+    val initialRoute: LanguesyRoute = remember {
+        when {
+            !prefs.hasSeenIntro -> LanguesyRoute.BootIntro
+            !prefs.hasCompletedOnboarding -> LanguesyRoute.Onboarding
+            else -> LanguesyRoute.Home
+        }
+    }
+    val backStack = remember { mutableStateListOf<LanguesyRoute>(initialRoute) }
+    val currentRoute = backStack.lastOrNull() ?: LanguesyRoute.Home
+
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            db.ensureSeeded()
+        }
+    }
+
+    LaunchedEffect(launchDestination) {
+        if (launchDestination == null) return@LaunchedEffect
+        val target = when (launchDestination) {
+            AlarmReceiver.DEST_MORNING_TIMER -> LanguesyRoute.MorningTimer
+            AlarmReceiver.DEST_REVIEW -> LanguesyRoute.Review(ReviewMode.DUE)
+            else -> null
+        }
+        if (target != null) {
+            backStack.clear()
+            backStack.add(LanguesyRoute.Home)
+            backStack.add(target)
+        }
+        onConsumeLaunchDestination()
+    }
+
+    fun navigate(route: LanguesyRoute) {
+        if (backStack.lastOrNull() != route) {
+            backStack.add(route)
+        }
+    }
+
+    fun popBack() {
+        if (backStack.size > 1) {
+            backStack.removeAt(backStack.lastIndex)
+        }
+    }
+
+    BackHandler(enabled = backStack.size > 1) {
+        popBack()
+    }
+
+    val layoutDirection = if (uiLanguage.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+    val strings = stringsFor(uiLanguage)
+
+    LanguesyTheme(mode = themeMode) {
+        CompositionLocalProvider(
+            LocalLayoutDirection provides layoutDirection,
+            LocalLangStrings provides strings
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+            ) {
+                when (val route = currentRoute) {
+                    is LanguesyRoute.BootIntro -> BootIntroScreen(
+                        onFinished = {
+                            prefs.hasSeenIntro = true
+                            backStack.clear()
+                            backStack.add(
+                                if (prefs.hasCompletedOnboarding) LanguesyRoute.Home else LanguesyRoute.Onboarding
+                            )
+                        }
+                    )
+
+                    is LanguesyRoute.Onboarding -> OnboardingScreen(
+                        packs = packs,
+                        initialLanguage = uiLanguage,
+                        initialL1 = l1Language,
+                        initialL2 = l2Language,
+                        onLanguagePreview = { previewLang ->
+                            uiLanguage = previewLang
+                        },
+                        onComplete = { l1, l2, lang, packId ->
+                            l1Language = l1
+                            l2Language = l2
+                            uiLanguage = lang
+                            activePackId = packId
+                            prefs.l1Language = l1
+                            prefs.l2Language = l2
+                            prefs.uiLanguage = lang
+                            prefs.activePackId = packId
+                            prefs.hasCompletedOnboarding = true
+                            scope.launch(Dispatchers.IO) {
+                                db.languagePackDao().setActivePack(packId)
+                            }
+                            backStack.clear()
+                            backStack.add(LanguesyRoute.Home)
+                        }
+                    )
+
+                    is LanguesyRoute.Home -> HomeScreen(
+                        dueCount = dueCards.size,
+                        difficultCount = difficultCards.size,
+                        completedCount = completedCards.size,
+                        learnMinutes = learnMinutes,
+                        practiceMinutes = practiceMinutes,
+                        applyMinutes = applyMinutes,
+                        onOpenMorningTimer = { navigate(LanguesyRoute.MorningTimer) },
+                        onOpenReviewDue = { navigate(LanguesyRoute.Review(ReviewMode.DUE)) },
+                        onOpenDifficult = { navigate(LanguesyRoute.Review(ReviewMode.DIFFICULT)) },
+                        onOpenSpeedReview = { navigate(LanguesyRoute.Review(ReviewMode.SPEED)) },
+                        onOpenShadowing = { navigate(LanguesyRoute.Shadowing(startOnPlaylist = false)) },
+                        onOpenPlaylist = { navigate(LanguesyRoute.Shadowing(startOnPlaylist = true)) },
+                        onOpenSettings = { navigate(LanguesyRoute.Settings) }
+                    )
+
+                    is LanguesyRoute.MorningTimer -> MorningTimerScreen(
+                        topics = topics,
+                        schedule = schedule,
+                        defaultRecordAudio = morningRecordDefault,
+                        audioManager = audioManager,
+                        onRequestMicPermission = onRequestMicPermission,
+                        onSaveSchedule = { hour, minute, enabled, recordAudio ->
+                            scope.launch(Dispatchers.IO) {
+                                db.timerScheduleDao().upsert(
+                                    TimerScheduleEntity(
+                                        id = 1,
+                                        hour = hour,
+                                        minute = minute,
+                                        enabled = enabled,
+                                        recordAudio = recordAudio
+                                    )
+                                )
+                            }
+                            onSaveAlarm(hour, minute, enabled, recordAudio)
+                        },
+                        onSessionRecordingSaved = { filePath, durationMs, sessionId ->
+                            scope.launch(Dispatchers.IO) {
+                                db.voiceNoteDao().insert(
+                                    VoiceNoteEntity(
+                                        sessionId = sessionId,
+                                        filePath = filePath,
+                                        durationMs = durationMs,
+                                        createdAt = System.currentTimeMillis(),
+                                        type = VoiceNoteType.MORNING_TIMER.name
+                                    )
+                                )
+                            }
+                        },
+                        onMinutesLogged = { mins ->
+                            val updated = (applyMinutes + mins).coerceAtMost(10)
+                            applyMinutes = updated
+                            prefs.dailyApplyMinutes = updated
+                        },
+                        onBack = { popBack() }
+                    )
+
+                    is LanguesyRoute.Review -> {
+                        val cardsForMode = when (route.mode) {
+                            ReviewMode.DUE -> if (dueCards.isNotEmpty()) dueCards else allCards
+                            ReviewMode.DIFFICULT -> difficultCards
+                            ReviewMode.SPEED -> allCards
+                        }
+                        ReviewScreen(
+                            mode = route.mode,
+                            cards = cardsForMode,
+                            fsrsStates = fsrsStateMap,
+                            uiLanguage = uiLanguage,
+                            l1Language = l1Language,
+                            l2Language = l2Language,
+                            audioManager = audioManager,
+                            onRequestMicPermission = onRequestMicPermission,
+                            onToggleDifficult = { cardId, newValue ->
+                                scope.launch(Dispatchers.IO) {
+                                    db.chunkCardDao().setDifficult(cardId, newValue)
+                                }
+                            },
+                            onSaveCardVoiceNote = { cardId, filePath, durationMs ->
+                                scope.launch(Dispatchers.IO) {
+                                    db.voiceNoteDao().insert(
+                                        VoiceNoteEntity(
+                                            cardId = cardId,
+                                            filePath = filePath,
+                                            durationMs = durationMs,
+                                            createdAt = System.currentTimeMillis(),
+                                            type = VoiceNoteType.CARD_BACK.name
+                                        )
+                                    )
+                                }
+                            },
+                            onRateCard = { card, state, rating ->
+                                val now = System.currentTimeMillis()
+                                val result = FsrsScheduler.schedule(state, rating, now)
+                                val updatedLearn = (learnMinutes + 1).coerceAtMost(10)
+                                learnMinutes = updatedLearn
+                                prefs.dailyLearnMinutes = updatedLearn
+                                scope.launch(Dispatchers.IO) {
+                                    db.fsrsStateDao().upsert(result.nextState)
+                                    db.chunkCardDao().markCompleted(card.id, now)
+                                    onRefreshWidget()
+                                }
+                            },
+                            onBack = { popBack() }
+                        )
+                    }
+
+                    is LanguesyRoute.Shadowing -> ShadowingScreen(
+                        allCards = allCards,
+                        completedCards = completedCards,
+                        startOnPlaylist = route.startOnPlaylist,
+                        audioManager = audioManager,
+                        onMinutesLogged = { mins ->
+                            val updated = (practiceMinutes + mins).coerceAtMost(15)
+                            practiceMinutes = updated
+                            prefs.dailyPracticeMinutes = updated
+                        },
+                        onBack = { popBack() }
+                    )
+
+                    is LanguesyRoute.Settings -> SettingsScreen(
+                        uiLanguage = uiLanguage,
+                        themeMode = themeMode,
+                        l1Language = l1Language,
+                        l2Language = l2Language,
+                        activePackId = activePackId,
+                        packs = packs,
+                        morningRecordDefault = morningRecordDefault,
+                        onLanguageChange = { lang ->
+                            uiLanguage = lang
+                            prefs.uiLanguage = lang
+                        },
+                        onThemeChange = { mode ->
+                            themeMode = mode
+                            prefs.themeMode = mode
+                        },
+                        onL1Change = { l1 ->
+                            l1Language = l1
+                            prefs.l1Language = l1
+                        },
+                        onL2Change = { l2 ->
+                            l2Language = l2
+                            prefs.l2Language = l2
+                        },
+                        onPackChange = { packId ->
+                            activePackId = packId
+                            prefs.activePackId = packId
+                            scope.launch(Dispatchers.IO) {
+                                db.languagePackDao().setActivePack(packId)
+                                onRefreshWidget()
+                            }
+                        },
+                        onMorningRecordChange = { checked ->
+                            morningRecordDefault = checked
+                            prefs.morningRecordDefault = checked
+                        },
+                        onBack = { popBack() }
+                    )
+                }
+            }
+        }
+    }
+}
