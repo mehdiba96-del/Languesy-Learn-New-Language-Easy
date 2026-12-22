@@ -12,6 +12,9 @@ interface FsrsStateDao {
     @Query("SELECT * FROM fsrs_states")
     fun observeAll(): Flow<List<FsrsStateEntity>>
 
+    @Query("SELECT cardId FROM fsrs_states")
+    suspend fun getAllIds(): List<String>
+
     @Query("SELECT * FROM fsrs_states WHERE cardId = :cardId LIMIT 1")
     suspend fun getByCardId(cardId: String): FsrsStateEntity?
 
@@ -22,19 +25,10 @@ interface FsrsStateDao {
         """
         SELECT COUNT(*) FROM fsrs_states s
         INNER JOIN chunk_cards c ON c.id = s.cardId
-        WHERE c.packId = :packId AND s.dueTimestamp <= :nowMs
+        WHERE c.packId = :packId AND s.dueTimestamp <= :nowMs AND c.lessonNumber IN (:startedLessons)
         """
     )
-    fun observeDueCount(packId: String, nowMs: Long): Flow<Int>
-
-    @Query(
-        """
-        SELECT COUNT(*) FROM fsrs_states s
-        INNER JOIN chunk_cards c ON c.id = s.cardId
-        WHERE c.packId = :packId AND s.dueTimestamp <= :nowMs
-        """
-    )
-    suspend fun getDueCount(packId: String, nowMs: Long): Int
+    suspend fun getDueCountForLessons(packId: String, nowMs: Long, startedLessons: List<Int>): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(state: FsrsStateEntity)

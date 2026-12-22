@@ -75,6 +75,27 @@ class PrefsManager(context: Context) {
         get() = prefs.getString(KEY_LOOP_DATE, "") ?: ""
         set(value) = prefs.edit().putString(KEY_LOOP_DATE, value).apply()
 
+    /**
+     * Only lessons started by the user feed into FSRS Due Review (defaults to Lesson 1 = 10 cards).
+     */
+    var startedLessons: Set<Int>
+        get() {
+            val raw = prefs.getStringSet(KEY_STARTED_LESSONS, null)
+            if (raw.isNullOrEmpty()) return setOf(1)
+            val parsed = raw.mapNotNull { it.toIntOrNull() }.toSet()
+            return if (parsed.isEmpty()) setOf(1) else parsed
+        }
+        set(value) {
+            val safe = if (value.isEmpty()) setOf(1) else value
+            prefs.edit().putStringSet(KEY_STARTED_LESSONS, safe.map { it.toString() }.toSet()).apply()
+        }
+
+    fun markLessonStarted(lessonNumber: Int): Set<Int> {
+        val updated = startedLessons + lessonNumber
+        startedLessons = updated
+        return updated
+    }
+
     fun resetDailyLoopIfNewDay(todayKey: String) {
         if (lastLoopDateKey != todayKey) {
             prefs.edit()
@@ -100,5 +121,6 @@ class PrefsManager(context: Context) {
         private const val KEY_PRACTICE_MIN = "daily_practice_minutes"
         private const val KEY_APPLY_MIN = "daily_apply_minutes"
         private const val KEY_LOOP_DATE = "last_loop_date_key"
+        private const val KEY_STARTED_LESSONS = "started_lessons"
     }
 }

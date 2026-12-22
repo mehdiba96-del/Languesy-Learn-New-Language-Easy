@@ -27,15 +27,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
 import com.languesy.app.alarm.AlarmReceiver
 import com.languesy.app.alarm.MorningAlarmScheduler
 import com.languesy.app.data.AppDatabase
-import com.languesy.app.data.AppLanguage
-import com.languesy.app.data.AppThemeMode
+import com.languesy.app.data.AssetPackLoader
 import com.languesy.app.data.PrefsManager
+import com.languesy.app.data.WakeUpScript
 import com.languesy.app.data.entity.TimerScheduleEntity
 import com.languesy.app.data.entity.VoiceNoteEntity
 import com.languesy.app.data.entity.VoiceNoteType
@@ -43,12 +44,14 @@ import com.languesy.app.domain.fsrs.FsrsScheduler
 import com.languesy.app.playback.LanguesyAudioManager
 import com.languesy.app.ui.screens.BootIntroScreen
 import com.languesy.app.ui.screens.HomeScreen
+import com.languesy.app.ui.screens.LessonsScreen
 import com.languesy.app.ui.screens.MorningTimerScreen
 import com.languesy.app.ui.screens.OnboardingScreen
 import com.languesy.app.ui.screens.ReviewMode
 import com.languesy.app.ui.screens.ReviewScreen
 import com.languesy.app.ui.screens.SettingsScreen
 import com.languesy.app.ui.screens.ShadowingScreen
+import com.languesy.app.ui.screens.SpeakingDrillScreen
 import com.languesy.app.ui.theme.LanguesyTheme
 import com.languesy.app.ui.theme.LocalLangStrings
 import com.languesy.app.ui.theme.stringsFor
@@ -65,7 +68,9 @@ sealed interface LanguesyRoute {
     data object Onboarding : LanguesyRoute
     data object Home : LanguesyRoute
     data object MorningTimer : LanguesyRoute
-    data class Review(val mode: ReviewMode) : LanguesyRoute
+    data object SpeakingDrill : LanguesyRoute
+    data object Lessons : LanguesyRoute
+    data class Review(val mode: ReviewMode, val lessonNumber: Int? = null) : LanguesyRoute
     data class Shadowing(val startOnPlaylist: Boolean) : LanguesyRoute
     data object Settings : LanguesyRoute
 }
@@ -110,7 +115,7 @@ class MainActivity : ComponentActivity() {
                 launchDestination = pendingLaunchDest,
                 onConsumeLaunchDestination = { pendingLaunchDest = null },
                 onRequestMicPermission = { ensureMicPermission() },
-                onSaveAlarm = { hour, minute, enabled, recordAudio ->
+                onSaveAlarm = { hour, minute, enabled ->
                     if (enabled) {
                         MorningAlarmScheduler.scheduleDaily(this, hour, minute)
                     } else {
@@ -152,9 +157,10 @@ private fun LanguesyRoot(
     launchDestination: String?,
     onConsumeLaunchDestination: () -> Unit,
     onRequestMicPermission: () -> Boolean,
-    onSaveAlarm: (hour: Int, minute: Int, enabled: Boolean, recordAudio: Boolean) -> Unit,
+    onSaveAlarm: (hour: Int, minute: Int, enabled: Boolean) -> Unit,
     onRefreshWidget: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var uiLanguage by remember { mutableStateOf(prefs.uiLanguage) }
@@ -163,6 +169,8 @@ private fun LanguesyRoot(
     var l2Language by remember { mutableStateOf(prefs.l2Language) }
     var activePackId by remember { mutableStateOf(prefs.activePackId) }
     var morningRecordDefault by remember { mutableStateOf(prefs.morningRecordDefault) }
+    var startedLessons by remember { mutableStateOf(prefs.startedLessons) }
+    var wakeUpScripts by remember { mutableStateOf<List<WakeUpScript>>(emptyList()) }
 
     var learnMinutes by remember { mutableIntStateOf(prefs.dailyLearnMinutes) }
     var practiceMinutes by remember { mutableIntStateOf(prefs.dailyPracticeMinutes) }
@@ -174,6 +182,8 @@ private fun LanguesyRoot(
     val completedCards by db.chunkCardDao().observeCompletedByPack(activePackId).collectAsState(initial = emptyList())
     val allStatesList by db.fsrsStateDao().observeAll().collectAsState(initial = emptyList())
     val topics by db.speakingTopicDao().observeByPack(activePackId).collectAsState(initial = emptyList())
+    val drillRecordings by db.voiceNoteDao().observeByType(VoiceNoteType.SPEAKING_DRILL.name)
+        .collectAsState(initial = emptyList())
     val scheduleOrNull by db.timerScheduleDao().observeMain().collectAsState(initial = null)
     val schedule = scheduleOrNull ?: TimerScheduleEntity()
 
@@ -181,10 +191,11 @@ private fun LanguesyRoot(
         allStatesList.associateBy { it.cardId }
     }
     val nowMs = System.currentTimeMillis()
-    val dueCards = remember(allCards, fsrsStateMap, nowMs) {
+    // FSRS Due Review only schedules cards from lessons the user has started (defaults to Lesson 1 = 10 cards!)
+    val dueCards = remember(allCards, fsrsStateMap, startedLessons, nowMs) {
         allCards.filter { card ->
-            val st = fsrsStateMap[card.id]
-            st == null || st.dueTimestamp <= nowMs
+            card.lessonNumber in startedLessons &&
+                (fsrsStateMap[card.id]?.let { it.dueTimestamp <= nowMs } ?: true)
         }
     }
 
@@ -200,7 +211,12 @@ private fun LanguesyRoot(
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
-            db.ensureSeeded()
+            db.ensureSeeded(context)
+            wakeUpScripts = try {
+                AssetPackLoader.loadWakeUpScripts(context)
+            } catch (_: Exception) {
+                emptyList()
+            }
         }
     }
 
@@ -266,9 +282,7 @@ private fun LanguesyRoot(
                         initialLanguage = uiLanguage,
                         initialL1 = l1Language,
                         initialL2 = l2Language,
-                        onLanguagePreview = { previewLang ->
-                            uiLanguage = previewLang
-                        },
+                        onLanguagePreview = { previewLang -> uiLanguage = previewLang },
                         onComplete = { l1, l2, lang, packId ->
                             l1Language = l1
                             l2Language = l2
@@ -289,12 +303,15 @@ private fun LanguesyRoot(
 
                     is LanguesyRoute.Home -> HomeScreen(
                         dueCount = dueCards.size,
+                        startedLessonsCount = startedLessons.size,
                         difficultCount = difficultCards.size,
                         completedCount = completedCards.size,
                         learnMinutes = learnMinutes,
                         practiceMinutes = practiceMinutes,
                         applyMinutes = applyMinutes,
                         onOpenMorningTimer = { navigate(LanguesyRoute.MorningTimer) },
+                        onOpenSpeakingDrill = { navigate(LanguesyRoute.SpeakingDrill) },
+                        onOpenLessons = { navigate(LanguesyRoute.Lessons) },
                         onOpenReviewDue = { navigate(LanguesyRoute.Review(ReviewMode.DUE)) },
                         onOpenDifficult = { navigate(LanguesyRoute.Review(ReviewMode.DIFFICULT)) },
                         onOpenSpeedReview = { navigate(LanguesyRoute.Review(ReviewMode.SPEED)) },
@@ -304,12 +321,10 @@ private fun LanguesyRoot(
                     )
 
                     is LanguesyRoute.MorningTimer -> MorningTimerScreen(
-                        topics = topics,
+                        wakeUpScripts = wakeUpScripts,
                         schedule = schedule,
-                        defaultRecordAudio = morningRecordDefault,
                         audioManager = audioManager,
-                        onRequestMicPermission = onRequestMicPermission,
-                        onSaveSchedule = { hour, minute, enabled, recordAudio ->
+                        onSaveSchedule = { hour, minute, enabled ->
                             scope.launch(Dispatchers.IO) {
                                 db.timerScheduleDao().upsert(
                                     TimerScheduleEntity(
@@ -317,24 +332,11 @@ private fun LanguesyRoot(
                                         hour = hour,
                                         minute = minute,
                                         enabled = enabled,
-                                        recordAudio = recordAudio
+                                        recordAudio = false
                                     )
                                 )
                             }
-                            onSaveAlarm(hour, minute, enabled, recordAudio)
-                        },
-                        onSessionRecordingSaved = { filePath, durationMs, sessionId ->
-                            scope.launch(Dispatchers.IO) {
-                                db.voiceNoteDao().insert(
-                                    VoiceNoteEntity(
-                                        sessionId = sessionId,
-                                        filePath = filePath,
-                                        durationMs = durationMs,
-                                        createdAt = System.currentTimeMillis(),
-                                        type = VoiceNoteType.MORNING_TIMER.name
-                                    )
-                                )
-                            }
+                            onSaveAlarm(hour, minute, enabled)
                         },
                         onMinutesLogged = { mins ->
                             val updated = (applyMinutes + mins).coerceAtMost(10)
@@ -344,11 +346,50 @@ private fun LanguesyRoot(
                         onBack = { popBack() }
                     )
 
+                    is LanguesyRoute.SpeakingDrill -> SpeakingDrillScreen(
+                        topics = topics,
+                        recordings = drillRecordings,
+                        defaultRecordAudio = morningRecordDefault,
+                        audioManager = audioManager,
+                        onRequestMicPermission = onRequestMicPermission,
+                        onRecordingSaved = { filePath, durationMs, sessionId ->
+                            scope.launch(Dispatchers.IO) {
+                                db.voiceNoteDao().insert(
+                                    VoiceNoteEntity(
+                                        sessionId = sessionId,
+                                        filePath = filePath,
+                                        durationMs = durationMs,
+                                        createdAt = System.currentTimeMillis(),
+                                        type = VoiceNoteType.SPEAKING_DRILL.name
+                                    )
+                                )
+                            }
+                        },
+                        onMinutesLogged = { mins ->
+                            val updated = (practiceMinutes + mins).coerceAtMost(15)
+                            practiceMinutes = updated
+                            prefs.dailyPracticeMinutes = updated
+                        },
+                        onBack = { popBack() }
+                    )
+
+                    is LanguesyRoute.Lessons -> LessonsScreen(
+                        allCards = allCards,
+                        startedLessons = startedLessons,
+                        onOpenLesson = { lessonNum ->
+                            startedLessons = prefs.markLessonStarted(lessonNum)
+                            onRefreshWidget()
+                            navigate(LanguesyRoute.Review(ReviewMode.DUE, lessonNumber = lessonNum))
+                        },
+                        onBack = { popBack() }
+                    )
+
                     is LanguesyRoute.Review -> {
-                        val cardsForMode = when (route.mode) {
-                            ReviewMode.DUE -> if (dueCards.isNotEmpty()) dueCards else allCards
-                            ReviewMode.DIFFICULT -> difficultCards
-                            ReviewMode.SPEED -> allCards
+                        val cardsForMode = when {
+                            route.lessonNumber != null -> allCards.filter { it.lessonNumber == route.lessonNumber }
+                            route.mode == ReviewMode.DUE -> dueCards
+                            route.mode == ReviewMode.DIFFICULT -> difficultCards
+                            else -> allCards.filter { it.lessonNumber in startedLessons }
                         }
                         ReviewScreen(
                             mode = route.mode,
@@ -394,7 +435,7 @@ private fun LanguesyRoot(
                     }
 
                     is LanguesyRoute.Shadowing -> ShadowingScreen(
-                        allCards = allCards,
+                        allCards = allCards.filter { it.lessonNumber in startedLessons }.ifEmpty { allCards.take(10) },
                         completedCards = completedCards,
                         startOnPlaylist = route.startOnPlaylist,
                         audioManager = audioManager,

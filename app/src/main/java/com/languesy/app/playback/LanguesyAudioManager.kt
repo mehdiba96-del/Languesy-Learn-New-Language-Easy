@@ -15,8 +15,8 @@ import java.util.Locale
 import java.util.UUID
 
 /**
- * Offline audio manager handling Android TextToSpeech, local MediaRecorder voice notes,
- * and AndroidX Media3 ExoPlayer playback for recorded card-back and session audio.
+ * Offline audio manager handling Android TextToSpeech (including multi-paragraph wake-up scripts),
+ * local MediaRecorder voice notes, and AndroidX Media3 ExoPlayer playback.
  */
 class LanguesyAudioManager(context: Context) {
     private val appContext = context.applicationContext
@@ -37,7 +37,7 @@ class LanguesyAudioManager(context: Context) {
         tts = TextToSpeech(appContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale.US
-                tts?.setSpeechRate(0.95f)
+                tts?.setSpeechRate(0.94f)
                 ttsReady = true
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
@@ -57,11 +57,41 @@ class LanguesyAudioManager(context: Context) {
         }
     }
 
-    fun speak(text: String, rate: Float = 0.95f) {
+    fun speak(text: String, rate: Float = 0.94f) {
         if (!ttsReady) return
         tts?.setSpeechRate(rate)
         val id = UUID.randomUUID().toString()
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+    }
+
+    /**
+     * Queues a long multi-paragraph wake-up script safely in sentence/chunk slices so Android TTS
+     * never truncates past getMaxSpeechInputLength() during 5-min or 10-min intervals.
+     */
+    fun speakLongScript(script: String, rate: Float = 0.91f) {
+        if (!ttsReady) return
+        tts?.stop()
+        tts?.setSpeechRate(rate)
+        val maxLen = 1800
+        val paragraphs = script.split("\n\n").map { it.trim() }.filter { it.isNotEmpty() }
+        var first = true
+        for (para in paragraphs) {
+            var remaining = para
+            while (remaining.isNotEmpty()) {
+                val slice = if (remaining.length <= maxLen) {
+                    remaining.also { remaining = "" }
+                } else {
+                    val cut = remaining.lastIndexOf('.', maxLen).takeIf { it > 200 } ?: maxLen
+                    val head = remaining.substring(0, cut + 1).trim()
+                    remaining = remaining.substring(cut + 1).trim()
+                    head
+                }
+                val mode = if (first) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+                tts?.speak(slice, mode, null, UUID.randomUUID().toString())
+                if (mode == TextToSpeech.QUEUE_FLUSH) first = false
+                tts?.playSilentUtterance(450L, TextToSpeech.QUEUE_ADD, UUID.randomUUID().toString())
+            }
+        }
     }
 
     fun stopSpeaking() {
@@ -102,9 +132,6 @@ class LanguesyAudioManager(context: Context) {
         }
     }
 
-    /**
-     * Stops active recording and returns (filePath, durationMs) or null if nothing was recorded.
-     */
     fun stopRecording(): Pair<String, Long>? {
         val rec = recorder ?: return null
         val file = currentRecordingFile

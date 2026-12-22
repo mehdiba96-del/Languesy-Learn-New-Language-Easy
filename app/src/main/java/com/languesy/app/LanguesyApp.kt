@@ -13,7 +13,7 @@ class LanguesyApp : Application() {
     override fun onCreate() {
         super.onCreate()
         applicationScope.launch {
-            AppDatabase.getInstance(this@LanguesyApp).ensureSeeded()
+            AppDatabase.getInstance(this@LanguesyApp).ensureSeeded(this@LanguesyApp)
         }
     }
 }

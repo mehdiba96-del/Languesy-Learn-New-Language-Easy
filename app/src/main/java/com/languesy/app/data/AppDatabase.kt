@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.room.withTransaction
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.languesy.app.data.dao.ChunkCardDao
 import com.languesy.app.data.dao.FsrsStateDao
 import com.languesy.app.data.dao.LanguagePackDao
@@ -31,7 +34,7 @@ import kotlinx.coroutines.withContext
         MistakeLogEntity::class,
         TimerScheduleEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -43,14 +46,22 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun mistakeLogDao(): MistakeLogDao
     abstract fun timerScheduleDao(): TimerScheduleDao
 
-    suspend fun ensureSeeded() = withContext(Dispatchers.IO) {
+    /**
+     * Seeds metadata + 2,000 English chunks from assets/packs/en_chunks_2000.json
+     * inside a batched Room transaction on Dispatchers.IO.
+     * Preserves any existing user recordings or FSRS progress.
+     */
+    suspend fun ensureSeeded(context: Context) = withContext(Dispatchers.IO) {
         if (languagePackDao().count() == 0) {
             languagePackDao().insertAll(SeedData.packs)
         }
         val activePack = "pack-en-core"
-        if (chunkCardDao().countByPack(activePack) == 0) {
-            val cards = SeedData.englishChunks
-            chunkCardDao().insertAll(cards)
+        if (chunkCardDao().countByPack(activePack) < 2000) {
+            val cards = try {
+                AssetPackLoader.loadEnglishChunks2000(context)
+            } catch (_: Exception) {
+                SeedData.englishChunks
+            }
             val now = System.currentTimeMillis()
             val states = cards.map { card ->
                 FsrsStateEntity(
@@ -66,7 +77,15 @@ abstract class AppDatabase : RoomDatabase() {
                     lastReview = null
                 )
             }
-            fsrsStateDao().insertAll(states)
+            withTransaction {
+                chunkCardDao().insertIgnore(cards)
+                // Insert default FSRS states only where missing
+                val existingIds = fsrsStateDao().getAllIds().toHashSet()
+                val missingStates = states.filter { it.cardId !in existingIds }
+                if (missingStates.isNotEmpty()) {
+                    fsrsStateDao().insertAll(missingStates)
+                }
+            }
         }
         if (speakingTopicDao().countByPack(activePack) == 0) {
             speakingTopicDao().insertAll(SeedData.englishSpeakingTopics)
@@ -80,6 +99,16 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chunk_cards ADD COLUMN lessonNumber INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE chunk_cards ADD COLUMN lessonTitle TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chunk_cards ADD COLUMN category TEXT NOT NULL DEFAULT 'Everyday Conversation'")
+                db.execSQL("ALTER TABLE chunk_cards ADD COLUMN level TEXT NOT NULL DEFAULT 'A1'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_chunk_cards_packId_lessonNumber ON chunk_cards(packId, lessonNumber)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -87,7 +116,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "languesy_offline.db"
                 )
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(MIGRATION_1_2)
                     .build()
                     .also { INSTANCE = it }
             }

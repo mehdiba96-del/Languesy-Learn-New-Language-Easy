@@ -27,11 +27,12 @@ class LanguesyWidgetProvider : AppWidgetProvider() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val db = AppDatabase.getInstance(context)
-                db.ensureSeeded()
+                db.ensureSeeded(context)
                 val prefs = PrefsManager(context)
-                val dueCount = db.fsrsStateDao().getDueCount(
+                val dueCount = db.fsrsStateDao().getDueCountForLessons(
                     packId = prefs.activePackId,
-                    nowMs = System.currentTimeMillis()
+                    nowMs = System.currentTimeMillis(),
+                    startedLessons = prefs.startedLessons.toList()
                 )
                 for (widgetId in appWidgetIds) {
                     updateAppWidget(context, appWidgetManager, widgetId, dueCount)
@@ -51,9 +52,10 @@ class LanguesyWidgetProvider : AppWidgetProvider() {
             CoroutineScope(Dispatchers.IO).launch {
                 val db = AppDatabase.getInstance(context)
                 val prefs = PrefsManager(context)
-                val dueCount = db.fsrsStateDao().getDueCount(
+                val dueCount = db.fsrsStateDao().getDueCountForLessons(
                     packId = prefs.activePackId,
-                    nowMs = System.currentTimeMillis()
+                    nowMs = System.currentTimeMillis(),
+                    startedLessons = prefs.startedLessons.toList()
                 )
                 for (id in ids) {
                     updateAppWidget(context, manager, id, dueCount)

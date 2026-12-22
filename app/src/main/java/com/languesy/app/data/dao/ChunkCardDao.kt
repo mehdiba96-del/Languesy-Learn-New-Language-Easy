@@ -9,13 +9,16 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ChunkCardDao {
-    @Query("SELECT * FROM chunk_cards WHERE packId = :packId ORDER BY id ASC")
+    @Query("SELECT * FROM chunk_cards WHERE packId = :packId ORDER BY lessonNumber ASC, id ASC")
     fun observeByPack(packId: String): Flow<List<ChunkCardEntity>>
 
-    @Query("SELECT * FROM chunk_cards WHERE packId = :packId ORDER BY id ASC")
+    @Query("SELECT * FROM chunk_cards WHERE packId = :packId ORDER BY lessonNumber ASC, id ASC")
     suspend fun getByPack(packId: String): List<ChunkCardEntity>
 
-    @Query("SELECT * FROM chunk_cards WHERE packId = :packId AND isDifficult = 1 ORDER BY id ASC")
+    @Query("SELECT * FROM chunk_cards WHERE packId = :packId AND lessonNumber = :lessonNumber ORDER BY id ASC")
+    fun observeByLesson(packId: String, lessonNumber: Int): Flow<List<ChunkCardEntity>>
+
+    @Query("SELECT * FROM chunk_cards WHERE packId = :packId AND isDifficult = 1 ORDER BY lessonNumber ASC, id ASC")
     fun observeDifficultByPack(packId: String): Flow<List<ChunkCardEntity>>
 
     @Query("SELECT * FROM chunk_cards WHERE packId = :packId AND completedAt IS NOT NULL ORDER BY completedAt DESC")
@@ -26,6 +29,9 @@ interface ChunkCardDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(cards: List<ChunkCardEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(cards: List<ChunkCardEntity>)
 
     @Query("UPDATE chunk_cards SET isDifficult = :difficult WHERE id = :cardId")
     suspend fun setDifficult(cardId: String, difficult: Boolean)

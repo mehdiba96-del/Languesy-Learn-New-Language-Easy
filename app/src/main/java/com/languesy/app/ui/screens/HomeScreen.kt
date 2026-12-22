@@ -21,6 +21,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Settings
@@ -62,12 +64,15 @@ private data class QuickTileItem(
 @Composable
 fun HomeScreen(
     dueCount: Int,
+    startedLessonsCount: Int,
     difficultCount: Int,
     completedCount: Int,
     learnMinutes: Int,
     practiceMinutes: Int,
     applyMinutes: Int,
     onOpenMorningTimer: () -> Unit,
+    onOpenSpeakingDrill: () -> Unit,
+    onOpenLessons: () -> Unit,
     onOpenReviewDue: () -> Unit,
     onOpenDifficult: () -> Unit,
     onOpenSpeedReview: () -> Unit,
@@ -88,6 +93,23 @@ fun HomeScreen(
             icon = Icons.Rounded.Alarm,
             tint = colors.accentBrass,
             onClick = onOpenMorningTimer
+        ),
+        QuickTileItem(
+            id = "speaking_drill",
+            title = strings.speakingDrill,
+            subtitle = strings.speakingDrillSub,
+            icon = Icons.Rounded.Mic,
+            tint = colors.accentTeal,
+            onClick = onOpenSpeakingDrill
+        ),
+        QuickTileItem(
+            id = "lessons",
+            title = strings.lessonsTitle,
+            subtitle = strings.lessonsSub,
+            icon = Icons.Rounded.MenuBook,
+            tint = colors.accentBrass,
+            badge = "$startedLessonsCount/200",
+            onClick = onOpenLessons
         ),
         QuickTileItem(
             id = "fsrs_review",
@@ -211,9 +233,9 @@ fun HomeScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = colors.textPrimary
                                 )
-                                LoopStepRow(strings.stepLearn, "$learnMinutes/10", strings.stepLearnDesc, colors.accentBrass, onOpenReviewDue)
-                                LoopStepRow(strings.stepPractice, "$practiceMinutes/15", strings.stepPracticeDesc, colors.accentTeal, onOpenShadowing)
-                                LoopStepRow(strings.stepApply, "$applyMinutes/10", strings.stepApplyDesc, colors.ratingEasy, onOpenMorningTimer)
+                                LoopStepRow(strings.stepLearn, "$learnMinutes/10", strings.stepLearnDesc, colors.accentBrass)
+                                LoopStepRow(strings.stepPractice, "$practiceMinutes/15", strings.stepPracticeDesc, colors.accentTeal)
+                                LoopStepRow(strings.stepApply, "$applyMinutes/10", strings.stepApplyDesc, colors.ratingEasy)
                             }
                         }
                     }
@@ -287,8 +309,7 @@ private fun LoopStepRow(
     title: String,
     ratio: String,
     desc: String,
-    color: Color,
-    onClick: () -> Unit
+    color: Color
 ) {
     val colors = LocalLanguesyColors.current
     Row(

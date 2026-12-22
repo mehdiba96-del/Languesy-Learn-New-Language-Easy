@@ -17,10 +17,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
-import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
@@ -31,7 +30,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -47,30 +45,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.languesy.app.alarm.ChimeGenerator
-import com.languesy.app.data.entity.SpeakingTopicEntity
+import com.languesy.app.data.WakeUpScript
 import com.languesy.app.data.entity.TimerScheduleEntity
 import com.languesy.app.playback.LanguesyAudioManager
 import com.languesy.app.ui.components.GlassCard
 import com.languesy.app.ui.components.GlassTopBar
+import com.languesy.app.ui.components.IconBadge
 import com.languesy.app.ui.components.LanguesyBackground
+import com.languesy.app.ui.components.WheelTimePicker
 import com.languesy.app.ui.theme.LocalLangStrings
 import com.languesy.app.ui.theme.LocalLanguesyColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Computes exact phase duration for the signature alternating speaking loop:
- * index 0 -> 1 min (warm-up)
- * index 1 -> 5 min (focused)
- * index 2 -> 10 min (deep flow)
- * index 3 -> 5 min
- * index 4 -> 10 min ... (repeats 5 <-> 10 indefinitely until stopped)
+ * Exact alternating passive-listening wake-up loop:
+ * index 0 -> 1 min spoken English audio
+ * index 1 -> 5 min spoken English audio
+ * index 2 -> 10 min spoken English audio
+ * index 3 -> 5 min ... (repeats 5 <-> 10 continuously until stopped)
  */
-private fun intervalMinutesForIndex(index: Int): Int {
+private fun wakeIntervalMinutes(index: Int): Int {
     return when {
         index <= 0 -> 1
         index % 2 == 1 -> 5
@@ -78,15 +76,23 @@ private fun intervalMinutesForIndex(index: Int): Int {
     }
 }
 
+private fun pickScriptForMinutes(
+    scripts: List<WakeUpScript>,
+    minutes: Int,
+    phaseIndex: Int
+): WakeUpScript? {
+    if (scripts.isEmpty()) return null
+    val matching = scripts.filter { it.durationMinutes == minutes }
+    val pool = if (matching.isNotEmpty()) matching else scripts
+    return pool[phaseIndex % pool.size]
+}
+
 @Composable
 fun MorningTimerScreen(
-    topics: List<SpeakingTopicEntity>,
+    wakeUpScripts: List<WakeUpScript>,
     schedule: TimerScheduleEntity,
-    defaultRecordAudio: Boolean,
     audioManager: LanguesyAudioManager,
-    onRequestMicPermission: () -> Boolean,
-    onSaveSchedule: (hour: Int, minute: Int, enabled: Boolean, recordAudio: Boolean) -> Unit,
-    onSessionRecordingSaved: (filePath: String, durationMs: Long, sessionId: String) -> Unit,
+    onSaveSchedule: (hour: Int, minute: Int, enabled: Boolean) -> Unit,
     onMinutesLogged: (minutes: Int) -> Unit,
     onBack: () -> Unit
 ) {
@@ -97,18 +103,19 @@ fun MorningTimerScreen(
     var isRunning by remember { mutableStateOf(false) }
     var isPaused by remember { mutableStateOf(false) }
     var phaseIndex by remember { mutableIntStateOf(0) }
-    var secondsRemaining by remember { mutableIntStateOf(intervalMinutesForIndex(0) * 60) }
-    var topicIndex by remember { mutableIntStateOf(0) }
-    var recordEnabled by remember { mutableStateOf(defaultRecordAudio) }
+    var secondsRemaining by remember { mutableIntStateOf(wakeIntervalMinutes(0) * 60) }
     var sessionStartMs by remember { mutableLongStateOf(0L) }
-    var activeSessionId by remember { mutableStateOf("") }
 
     var alarmHour by remember(schedule.hour) { mutableIntStateOf(schedule.hour) }
     var alarmMinute by remember(schedule.minute) { mutableIntStateOf(schedule.minute) }
     var alarmEnabled by remember(schedule.enabled) { mutableStateOf(schedule.enabled) }
 
-    val totalPhaseSeconds = intervalMinutesForIndex(phaseIndex) * 60
-    val currentTopic = topics.getOrNull(topicIndex % (topics.size.coerceAtLeast(1)))
+    val currentMinutes = wakeIntervalMinutes(phaseIndex)
+    val totalPhaseSeconds = currentMinutes * 60
+    val currentScript = remember(wakeUpScripts, currentMinutes, phaseIndex) {
+        pickScriptForMinutes(wakeUpScripts, currentMinutes, phaseIndex)
+    }
+
     val progress = if (totalPhaseSeconds > 0) {
         secondsRemaining.toFloat() / totalPhaseSeconds.toFloat()
     } else 0f
@@ -120,29 +127,32 @@ fun MorningTimerScreen(
         else -> strings.phaseDeep
     }
 
-    fun finishAndStop() {
+    fun startPhaseAudio(idx: Int) {
+        val mins = wakeIntervalMinutes(idx)
+        val script = pickScriptForMinutes(wakeUpScripts, mins, idx)
+        if (script != null) {
+            audioManager.speakLongScript(script.script, rate = 0.91f)
+        }
+    }
+
+    fun stopAndFinish() {
         val elapsedMin = if (sessionStartMs > 0L) {
             ((System.currentTimeMillis() - sessionStartMs) / 60_000L).toInt().coerceAtLeast(1)
         } else 0
         if (elapsedMin > 0) {
             onMinutesLogged(elapsedMin)
         }
-        val recorded = audioManager.stopRecording()
-        if (recorded != null) {
-            onSessionRecordingSaved(recorded.first, recorded.second, activeSessionId)
-        }
+        audioManager.stopSpeaking()
         isRunning = false
         isPaused = false
         phaseIndex = 0
-        secondsRemaining = intervalMinutesForIndex(0) * 60
+        secondsRemaining = wakeIntervalMinutes(0) * 60
         sessionStartMs = 0L
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            if (isRunning) {
-                audioManager.stopRecording()
-            }
+            audioManager.stopSpeaking()
         }
     }
 
@@ -153,10 +163,12 @@ fun MorningTimerScreen(
             secondsRemaining -= 1
         }
         if (isRunning && !isPaused && secondsRemaining <= 0) {
+            audioManager.stopSpeaking()
             ChimeGenerator.playTransitionChime(isWakeUp = false)
             val nextIdx = phaseIndex + 1
             phaseIndex = nextIdx
-            secondsRemaining = intervalMinutesForIndex(nextIdx) * 60
+            secondsRemaining = wakeIntervalMinutes(nextIdx) * 60
+            startPhaseAudio(nextIdx)
         }
     }
 
@@ -164,9 +176,9 @@ fun MorningTimerScreen(
         Column(modifier = Modifier.fillMaxSize()) {
             GlassTopBar(
                 title = strings.morningTimer,
-                subtitle = "Ring → 1m → Ring → 5m ↔ 10m",
+                subtitle = strings.passiveWakeSubtitle,
                 onBack = {
-                    if (isRunning) finishAndStop()
+                    if (isRunning) stopAndFinish()
                     onBack()
                 }
             )
@@ -179,7 +191,7 @@ fun MorningTimerScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Big circular timer
+                // Big passive-listening countdown ring
                 GlassCard(
                     modifier = Modifier.fillMaxWidth(),
                     elevated = true,
@@ -192,7 +204,7 @@ fun MorningTimerScreen(
                         Text(
                             text = phaseLabel,
                             style = MaterialTheme.typography.titleMedium,
-                            color = if (phaseIndex == 0 && isRunning) colors.accentBrass else colors.accentTeal
+                            color = if (phaseIndex % 2 == 0) colors.accentBrass else colors.accentTeal
                         )
                         Spacer(modifier = Modifier.height(14.dp))
                         Box(
@@ -225,7 +237,7 @@ fun MorningTimerScreen(
                                     color = colors.textPrimary
                                 )
                                 Text(
-                                    text = if (isRunning) "Round #${phaseIndex + 1}" else "Loop ready",
+                                    text = if (isRunning) "Round #${phaseIndex + 1}" else "1m → 5m ↔ 10m",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.textMuted
                                 )
@@ -234,51 +246,45 @@ fun MorningTimerScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
 
-                        // Record Audio Toggle
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Mic,
-                                    contentDescription = null,
-                                    tint = if (recordEnabled) colors.ratingAgain else colors.textMuted
+                        if (currentScript != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                IconBadge(
+                                    icon = Icons.Rounded.Headphones,
+                                    tint = colors.accentTeal,
+                                    size = 38.dp
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = strings.recordAudio,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textPrimary
-                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${strings.nowPlaying} • ${currentScript.category}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.accentBrass
+                                    )
+                                    Text(
+                                        text = currentScript.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.textPrimary
+                                    )
+                                }
                             }
-                            Switch(
-                                checked = recordEnabled,
-                                onCheckedChange = { checked ->
-                                    if (!checked || onRequestMicPermission()) {
-                                        recordEnabled = checked
-                                    }
-                                },
-                                colors = SwitchDefaults.colors(checkedThumbColor = colors.accentBrass)
-                            )
                         }
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(14.dp))
 
-                        // Controls
                         if (!isRunning) {
                             Button(
                                 onClick = {
-                                    activeSessionId = "morning_${System.currentTimeMillis()}"
                                     sessionStartMs = System.currentTimeMillis()
                                     phaseIndex = 0
-                                    secondsRemaining = intervalMinutesForIndex(0) * 60
+                                    secondsRemaining = wakeIntervalMinutes(0) * 60
                                     isPaused = false
                                     isRunning = true
-                                    scope.launch { ChimeGenerator.playTransitionChime(isWakeUp = true) }
-                                    if (recordEnabled && onRequestMicPermission()) {
-                                        audioManager.startRecording(activeSessionId)
+                                    scope.launch {
+                                        ChimeGenerator.playTransitionChime(isWakeUp = true)
+                                        startPhaseAudio(0)
                                     }
                                 },
                                 modifier = Modifier
@@ -300,7 +306,15 @@ fun MorningTimerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedButton(
-                                    onClick = { isPaused = !isPaused },
+                                    onClick = {
+                                        if (isPaused) {
+                                            isPaused = false
+                                            startPhaseAudio(phaseIndex)
+                                        } else {
+                                            isPaused = true
+                                            audioManager.stopSpeaking()
+                                        }
+                                    },
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
@@ -314,10 +328,14 @@ fun MorningTimerScreen(
                                 }
                                 OutlinedButton(
                                     onClick = {
-                                        scope.launch { ChimeGenerator.playTransitionChime(isWakeUp = false) }
-                                        val nextIdx = phaseIndex + 1
-                                        phaseIndex = nextIdx
-                                        secondsRemaining = intervalMinutesForIndex(nextIdx) * 60
+                                        audioManager.stopSpeaking()
+                                        scope.launch {
+                                            ChimeGenerator.playTransitionChime(isWakeUp = false)
+                                            val nextIdx = phaseIndex + 1
+                                            phaseIndex = nextIdx
+                                            secondsRemaining = wakeIntervalMinutes(nextIdx) * 60
+                                            startPhaseAudio(nextIdx)
+                                        }
                                     },
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp)
@@ -333,7 +351,7 @@ fun MorningTimerScreen(
                             }
                             Spacer(modifier = Modifier.height(8.dp))
                             Button(
-                                onClick = { finishAndStop() },
+                                onClick = { stopAndFinish() },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
@@ -349,47 +367,7 @@ fun MorningTimerScreen(
                     }
                 }
 
-                // Speaking Topic Prompt Card
-                if (currentTopic != null) {
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "${currentTopic.category} • ${currentTopic.level}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.accentBrass
-                            )
-                            TextButton(
-                                onClick = {
-                                    if (topics.isNotEmpty()) {
-                                        topicIndex = (topicIndex + 1) % topics.size
-                                    }
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = colors.accentTeal
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(strings.shuffleTopic, color = colors.accentTeal)
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = currentTopic.promptText,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.textPrimary,
-                            textAlign = TextAlign.Start
-                        )
-                    }
-                }
-
-                // Daily Alarm Schedule Card
+                // Daily Wake-Up Alarm Schedule Card with Wheel Time Picker
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -411,29 +389,21 @@ fun MorningTimerScreen(
                             colors = SwitchDefaults.colors(checkedThumbColor = colors.accentBrass)
                         )
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TimeStepper(
-                            label = "Hour",
-                            value = String.format("%02d", alarmHour),
-                            onDec = { alarmHour = (alarmHour + 23) % 24 },
-                            onInc = { alarmHour = (alarmHour + 1) % 24 }
-                        )
-                        Text(":", fontSize = 28.sp, color = colors.accentBrass, fontWeight = FontWeight.Bold)
-                        TimeStepper(
-                            label = "Min",
-                            value = String.format("%02d", alarmMinute),
-                            onDec = { alarmMinute = (alarmMinute + 55) % 60 },
-                            onInc = { alarmMinute = (alarmMinute + 5) % 60 }
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    WheelTimePicker(
+                        hour = alarmHour,
+                        minute = alarmMinute,
+                        hourLabel = strings.hourLabel,
+                        minuteLabel = strings.minuteLabel,
+                        onHourChange = { alarmHour = it },
+                        onMinuteChange = { alarmMinute = it }
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
                     Button(
-                        onClick = { onSaveSchedule(alarmHour, alarmMinute, alarmEnabled, recordEnabled) },
+                        onClick = { onSaveSchedule(alarmHour, alarmMinute, alarmEnabled) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -442,7 +412,7 @@ fun MorningTimerScreen(
                         )
                     ) {
                         Text(
-                            text = "${strings.saveAlarm} (${if (alarmEnabled) strings.alarmEnabled else strings.alarmDisabled})",
+                            text = "${strings.saveAlarm} (${if (alarmEnabled) String.format("%02d:%02d", alarmHour, alarmMinute) else strings.alarmDisabled})",
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -450,24 +420,6 @@ fun MorningTimerScreen(
 
                 Spacer(modifier = Modifier.height(16.dp))
             }
-        }
-    }
-}
-
-@Composable
-private fun TimeStepper(
-    label: String,
-    value: String,
-    onDec: () -> Unit,
-    onInc: () -> Unit
-) {
-    val colors = LocalLanguesyColors.current
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = colors.textMuted)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onDec) { Text("−", fontSize = 22.sp, color = colors.accentBrass) }
-            Text(value, fontSize = 24.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-            TextButton(onClick = onInc) { Text("+", fontSize = 22.sp, color = colors.accentBrass) }
         }
     }
 }

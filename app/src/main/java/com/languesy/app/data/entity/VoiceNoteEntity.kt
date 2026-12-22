@@ -7,7 +7,8 @@ import androidx.room.PrimaryKey
 
 enum class VoiceNoteType {
     CARD_BACK,
-    MORNING_TIMER
+    MORNING_TIMER,
+    SPEAKING_DRILL
 }
 
 @Immutable
