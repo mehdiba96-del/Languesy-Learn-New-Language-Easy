@@ -1,7 +1,11 @@
 package com.languesy.app.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,15 +50,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.languesy.app.data.AppLanguage
+import com.languesy.app.data.AssetPackLoader
+import com.languesy.app.data.WordGloss
 import com.languesy.app.data.entity.ChunkCardEntity
 import com.languesy.app.data.entity.FsrsStateEntity
 import com.languesy.app.domain.fsrs.FsrsRating
 import com.languesy.app.domain.fsrs.FsrsScheduler
-import com.languesy.app.domain.pack.LanguagePackCatalog
 import com.languesy.app.playback.LanguesyAudioManager
 import com.languesy.app.ui.components.GlassCard
 import com.languesy.app.ui.components.GlassTopBar
@@ -81,14 +88,15 @@ private fun iconForCategory(category: String): ImageVector = when (category) {
     else -> Icons.Rounded.AutoAwesome
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReviewScreen(
     mode: ReviewMode,
     cards: List<ChunkCardEntity>,
     fsrsStates: Map<String, FsrsStateEntity>,
+    glossMap: Map<String, String>,
     uiLanguage: AppLanguage,
     l1Language: String,
-    l2Language: String,
     audioManager: LanguesyAudioManager,
     onRequestMicPermission: () -> Boolean,
     onToggleDifficult: (cardId: String, newValue: Boolean) -> Unit,
@@ -114,8 +122,27 @@ fun ReviewScreen(
     val intervals = remember(state) {
         if (state != null) FsrsScheduler.previewIntervals(state, System.currentTimeMillis()) else emptyMap()
     }
-    val contrast = remember(l1Language, l2Language) {
-        LanguagePackCatalog.getContrastProfile(l1Language, l2Language)
+
+    val showPersianGloss = uiLanguage == AppLanguage.PERSIAN ||
+        l1Language.contains("Persian", ignoreCase = true) ||
+        l1Language.contains("Farsi", ignoreCase = true) ||
+        l1Language.contains("Kurdish", ignoreCase = true)
+
+    // Resolve word-by-word breakdown: curated JSON first, then offline en_fa_gloss.json fallback
+    val wordBreakdown: List<WordGloss> = remember(card?.id, glossMap, showPersianGloss) {
+        if (card == null || !showPersianGloss) return@remember emptyList()
+        val parsed = AssetPackLoader.parseWordByWord(card.wordByWordJson)
+        if (parsed.isNotEmpty()) {
+            parsed
+        } else if (glossMap.isNotEmpty()) {
+            val tokens = Regex("[A-Za-z]+(?:'[A-Za-z]+)?").findAll(card.phrase).map { it.value }.toList()
+            tokens.mapNotNull { tok ->
+                val meaning = glossMap[tok.lowercase()]
+                if (!meaning.isNullOrBlank()) WordGloss(tok, meaning) else null
+            }
+        } else {
+            emptyList()
+        }
     }
 
     LaunchedEffect(card?.id, mode, revealed) {
@@ -204,7 +231,7 @@ fun ReviewScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // FRONT: Situation cue + visual icon + stress rhythm (NO L1 translation crutch!)
+                // FRONT: Clean theme/situation cue + visual icon + stress rhythm
                 GlassCard(
                     modifier = Modifier.fillMaxWidth(),
                     elevated = true,
@@ -231,11 +258,11 @@ fun ReviewScreen(
                     }
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = card.contextSituation,
+                        text = card.contextSituation.ifBlank { card.lessonTitle },
                         style = MaterialTheme.typography.headlineSmall,
                         color = colors.textPrimary
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = "${strings.stressRhythm}: ${card.stressPattern}",
                         style = MaterialTheme.typography.labelMedium,
@@ -258,7 +285,7 @@ fun ReviewScreen(
                         Text(strings.showAnswer, fontWeight = FontWeight.Bold)
                     }
                 } else {
-                    // BACK: Chunk, dialogue, phonetic tip tailored to L1, TTS, voice note
+                    // CLEAN BACK: Phrase → Real 2-line Dialogue → Word-by-Word → Literal Translation → Audio
                     GlassCard(
                         modifier = Modifier.fillMaxWidth(),
                         borderColor = colors.accentTeal.copy(alpha = 0.45f)
@@ -269,30 +296,91 @@ fun ReviewScreen(
                             color = colors.accentBrass,
                             fontWeight = FontWeight.Bold
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = strings.exampleDialogue,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.accentTeal
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = card.exampleDialogue,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textPrimary
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "${strings.clusterTip} ($l1Language): ${card.consonantClusterTip}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textSecondary
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = if (uiLanguage == AppLanguage.PERSIAN) contrast.clusterTipFa else contrast.clusterTipEn,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.textMuted
-                        )
+
+                        // Show Example Dialogue ONLY when it is a real dialogue (never raw source metadata)
+                        if (card.exampleDialogue.isNotBlank() && !card.exampleDialogue.startsWith("Source:")) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = strings.exampleDialogue,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.accentTeal
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = card.exampleDialogue,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary
+                            )
+                        }
+
+                        // Word-by-Word Translation Chips (replaces phonetic tips & filler completely)
+                        if (wordBreakdown.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Text(
+                                text = strings.wordByWordTitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.accentBrass,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                wordBreakdown.forEach { entry ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(colors.backgroundBottom.copy(alpha = 0.45f))
+                                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = entry.word,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.textPrimary
+                                            )
+                                            Text(
+                                                text = " → ",
+                                                fontSize = 12.sp,
+                                                color = colors.accentBrass
+                                            )
+                                            Text(
+                                                text = entry.meaning,
+                                                fontSize = 13.sp,
+                                                color = colors.accentTeal
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Literal Sentence Translation (word-order rendering so learner sees English structure)
+                        if (showPersianGloss && card.literalTranslation.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = strings.literalTranslationTitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.accentTeal,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.accentTeal.copy(alpha = 0.14f))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = card.literalTranslation,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.textPrimary
+                                )
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(14.dp))
 

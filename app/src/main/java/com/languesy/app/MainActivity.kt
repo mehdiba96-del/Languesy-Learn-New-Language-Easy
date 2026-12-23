@@ -183,6 +183,8 @@ private fun LanguesyRoot(
     var morningRecordDefault by remember { mutableStateOf(prefs.morningRecordDefault) }
     var startedLessons by remember { mutableStateOf(prefs.startedLessons) }
     var wakeUpScripts by remember { mutableStateOf<List<WakeUpScript>>(emptyList()) }
+    var enFaGlossMap by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var coreWordSet by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedTranscriptEntryId by remember { mutableStateOf<Long?>(null) }
 
     var learnMinutes by remember { mutableIntStateOf(prefs.dailyLearnMinutes) }
@@ -245,6 +247,12 @@ private fun LanguesyRoot(
                 AssetPackLoader.loadWakeUpScripts(context)
             } catch (_: Exception) {
                 emptyList()
+            }
+            enFaGlossMap = AssetPackLoader.loadEnFaGloss(context)
+            coreWordSet = try {
+                AssetPackLoader.loadCoreWords(context).map { it.word.lowercase() }.toSet()
+            } catch (_: Exception) {
+                emptySet()
             }
         }
     }
@@ -430,6 +438,8 @@ private fun LanguesyRoot(
                         importedTexts = importedTexts,
                         highlights = allHighlights,
                         existingPackCards = allCards,
+                        coreWordSet = coreWordSet,
+                        audioManager = audioManager,
                         onImportText = { title, body, sourceNote ->
                             scope.launch(Dispatchers.IO) {
                                 db.contentImportDao().insertText(
@@ -469,8 +479,8 @@ private fun LanguesyRoot(
                                     phrase = hl.chunkText,
                                     contextSituation = contextSnippet,
                                     stressPattern = hl.chunkText.uppercase(),
-                                    consonantClusterTip = "Focus on natural linking and crisp final consonants.",
-                                    exampleDialogue = "A: ${hl.chunkText}.\nB: Good catch—that sounds very natural.",
+                                    consonantClusterTip = "",
+                                    exampleDialogue = "",
                                     iconCategory = "social",
                                     difficulty = 2
                                 )
@@ -482,6 +492,33 @@ private fun LanguesyRoot(
                                 onRefreshWidget()
                             }
                         },
+                        onCreateBatchStudyCards = { phrases, contextTitle ->
+                            scope.launch(Dispatchers.IO) {
+                                val now = System.currentTimeMillis()
+                                val newCards = phrases.mapIndexed { idx, p ->
+                                    ChunkCardEntity(
+                                        id = "imp_${now}_$idx",
+                                        packId = activePackId,
+                                        lessonNumber = 1,
+                                        lessonTitle = "Imported: ${contextTitle.take(24)}",
+                                        category = "Imported",
+                                        level = "B1",
+                                        phrase = p.trim(),
+                                        contextSituation = contextTitle.take(80),
+                                        stressPattern = p.trim().uppercase(),
+                                        consonantClusterTip = "",
+                                        exampleDialogue = "",
+                                        iconCategory = "social",
+                                        difficulty = 2
+                                    )
+                                }
+                                db.chunkCardDao().insertAll(newCards)
+                                db.fsrsStateDao().insertAll(
+                                    newCards.map { FsrsStateEntity(cardId = it.id, dueTimestamp = now) }
+                                )
+                                onRefreshWidget()
+                            }
+                        },
                         onBack = { popBack() }
                     )
 
@@ -489,6 +526,21 @@ private fun LanguesyRoot(
                         entries = transcriptEntries,
                         activeEntryLines = activeTranscriptLines,
                         selectedEntryId = activeTranscriptId,
+                        audioManager = audioManager,
+                        onRequestMicPermission = onRequestMicPermission,
+                        onRecordingSaved = { filePath, durationMs, sessionId ->
+                            scope.launch(Dispatchers.IO) {
+                                db.voiceNoteDao().insert(
+                                    VoiceNoteEntity(
+                                        sessionId = sessionId,
+                                        filePath = filePath,
+                                        durationMs = durationMs,
+                                        createdAt = System.currentTimeMillis(),
+                                        type = VoiceNoteType.SPEAKING_DRILL.name
+                                    )
+                                )
+                            }
+                        },
                         onSelectEntry = { id -> selectedTranscriptEntryId = id },
                         onCreateTranscript = { title, rawText ->
                             scope.launch(Dispatchers.IO) {
@@ -552,9 +604,9 @@ private fun LanguesyRoot(
                             mode = route.mode,
                             cards = cardsForMode,
                             fsrsStates = fsrsStateMap,
+                            glossMap = enFaGlossMap,
                             uiLanguage = uiLanguage,
                             l1Language = l1Language,
-                            l2Language = l2Language,
                             audioManager = audioManager,
                             onRequestMicPermission = onRequestMicPermission,
                             onToggleDifficult = { cardId, newValue ->

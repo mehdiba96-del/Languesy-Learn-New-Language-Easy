@@ -6,6 +6,7 @@ import com.languesy.app.data.entity.ChunkCardEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 
 @Immutable
 data class WakeUpScript(
@@ -31,29 +32,72 @@ data class CoreWordEntry(
     val example: String
 )
 
+@Immutable
+data class WordGloss(
+    val word: String,
+    val meaning: String
+)
+
 /**
  * Offline asset loader parsing modular JSON LanguagePack assets with built-in org.json
  * (zero extra dependencies, fast compile time on GitHub Actions).
  *
- * v4.0 loads the open-corpus English pack (Tatoeba CC BY 2.0 FR + NGSL/NGSL-S/NAWL CC BY-SA 4.0):
- * - packs/en_chunks_2000.json  (3,770 deduplicated real sentences across 377 lessons, 10/lesson)
- * - packs/en_core_words.json   (3,770 prioritized target core words, 10/lesson)
+ * v5.0 loads:
+ * - packs/en_chunks_2000.json   (thematic starter lessons with real 2-line dialogues + word-by-word/literal FA + curated Tatoeba corpus)
+ * - packs/en_fa_gloss.json      (offline English -> Persian core word gloss dictionary)
+ * - packs/en_core_words.json    (prioritized target core words index)
  * - packs/en_wakeup_content.json (20 passive-listening wake-up scripts)
  */
 object AssetPackLoader {
     private const val CHUNKS_ASSET = "packs/en_chunks_2000.json"
     private const val CORE_WORDS_ASSET = "packs/en_core_words.json"
     private const val WAKEUP_ASSET = "packs/en_wakeup_content.json"
+    private const val EN_FA_GLOSS_ASSET = "packs/en_fa_gloss.json"
 
     private fun iconCategoryFor(category: String): String = when {
-        category.contains("Academic", ignoreCase = true) || category.contains("NAWL", ignoreCase = true) -> "memory"
-        category.contains("Spoken", ignoreCase = true) || category.contains("NGSL-S", ignoreCase = true) -> "social"
-        category.contains("General", ignoreCase = true) || category.contains("NGSL", ignoreCase = true) -> "drill"
-        category.contains("Work", ignoreCase = true) -> "work"
-        category.contains("Time", ignoreCase = true) || category.contains("Schedule", ignoreCase = true) -> "schedule"
-        category.contains("Emergency", ignoreCase = true) || category.contains("Health", ignoreCase = true) -> "warning"
-        category.contains("Feeling", ignoreCase = true) -> "feeling"
+        category.contains("Coffee", ignoreCase = true) || category.contains("Food", ignoreCase = true) -> "social"
+        category.contains("Airport", ignoreCase = true) || category.contains("Travel", ignoreCase = true) || category.contains("Directions", ignoreCase = true) -> "schedule"
+        category.contains("Work", ignoreCase = true) || category.contains("Career", ignoreCase = true) -> "work"
+        category.contains("Study", ignoreCase = true) || category.contains("Science", ignoreCase = true) || category.contains("Academic", ignoreCase = true) -> "memory"
+        category.contains("Health", ignoreCase = true) -> "warning"
+        category.contains("Feeling", ignoreCase = true) || category.contains("Reaction", ignoreCase = true) -> "feeling"
+        category.contains("Tech", ignoreCase = true) || category.contains("Phone", ignoreCase = true) -> "drill"
         else -> "social"
+    }
+
+    fun parseWordByWord(json: String): List<WordGloss> {
+        if (json.isBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(json)
+            val list = ArrayList<WordGloss>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val w = obj.optString("w").trim()
+                val m = obj.optString("m").trim()
+                if (w.isNotEmpty() && m.isNotEmpty()) {
+                    list.add(WordGloss(w, m))
+                }
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun loadEnFaGloss(context: Context): Map<String, String> = withContext(Dispatchers.IO) {
+        try {
+            val raw = context.assets.open(EN_FA_GLOSS_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val obj = JSONObject(raw)
+            val map = HashMap<String, String>(obj.length())
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                map[k.lowercase()] = obj.optString(k, "")
+            }
+            map
+        } catch (_: Exception) {
+            emptyMap()
+        }
     }
 
     suspend fun loadEnglishChunks2000(context: Context): List<ChunkCardEntity> = withContext(Dispatchers.IO) {
@@ -62,8 +106,10 @@ object AssetPackLoader {
         val result = ArrayList<ChunkCardEntity>(arr.length())
         for (i in 0 until arr.length()) {
             val obj = arr.getJSONObject(i)
-            val cat = obj.optString("category", "General Core (NGSL)")
+            val cat = obj.optString("category", "Everyday Chat")
             val lvl = obj.optString("level", "A1")
+            val wbwArr = obj.optJSONArray("wordByWord")
+            val wbwJson = wbwArr?.toString() ?: obj.optString("wordByWordJson", "")
             result.add(
                 ChunkCardEntity(
                     id = obj.getString("id"),
@@ -75,8 +121,11 @@ object AssetPackLoader {
                     phrase = obj.getString("phrase"),
                     contextSituation = obj.optString("contextSituation", ""),
                     stressPattern = obj.optString("stressPattern", ""),
-                    consonantClusterTip = obj.optString("consonantClusterTip", ""),
+                    consonantClusterTip = "",
                     exampleDialogue = obj.optString("exampleDialogue", ""),
+                    wordByWordJson = wbwJson,
+                    literalTranslation = obj.optString("literalTranslation", ""),
+                    sourceRef = obj.optString("source", ""),
                     iconCategory = iconCategoryFor(cat),
                     difficulty = when (lvl) {
                         "A1" -> 1

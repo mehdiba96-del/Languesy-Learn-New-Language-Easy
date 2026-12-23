@@ -47,7 +47,7 @@ import kotlinx.coroutines.withContext
         TranscriptCorrectionLineEntity::class,
         VoiceAnalysisEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -201,6 +201,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE chunk_cards ADD COLUMN wordByWordJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chunk_cards ADD COLUMN literalTranslation TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE chunk_cards ADD COLUMN sourceRef TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -208,7 +216,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "languesy_offline.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

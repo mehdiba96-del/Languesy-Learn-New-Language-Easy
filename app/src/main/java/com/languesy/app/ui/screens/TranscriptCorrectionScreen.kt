@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,20 +21,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -49,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import com.languesy.app.alarm.ChimeGenerator
 import com.languesy.app.data.entity.TranscriptCorrectionLineEntity
 import com.languesy.app.data.entity.TranscriptEntryEntity
+import com.languesy.app.playback.LanguesyAudioManager
 import com.languesy.app.ui.components.AccentChip
 import com.languesy.app.ui.components.GlassCard
 import com.languesy.app.ui.components.GlassTopBar
@@ -59,6 +66,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val ERROR_TAGS = listOf("Grammar", "Word Choice", "Chunk", "Pronunciation", "Rhythm")
+
+private val QUICK_PROMPTS = listOf(
+    "Describe your morning routine from waking up until lunch.",
+    "Explain a movie or show you enjoyed recently and why.",
+    "Talk about a small problem you solved this week.",
+    "Compare living in a quiet town versus a big city.",
+    "Describe your ideal relaxing weekend from start to finish.",
+    "Explain how to cook your favorite simple meal."
+)
 
 private data class SplitPreset(
     val label: String,
@@ -78,6 +94,9 @@ fun TranscriptCorrectionScreen(
     entries: List<TranscriptEntryEntity>,
     activeEntryLines: List<TranscriptCorrectionLineEntity>,
     selectedEntryId: Long?,
+    audioManager: LanguesyAudioManager,
+    onRequestMicPermission: () -> Boolean,
+    onRecordingSaved: (filePath: String, durationMs: Long, sessionId: String) -> Unit,
     onSelectEntry: (Long) -> Unit,
     onCreateTranscript: (title: String, rawText: String) -> Unit,
     onUpdateLine: (TranscriptCorrectionLineEntity) -> Unit,
@@ -87,6 +106,7 @@ fun TranscriptCorrectionScreen(
     val colors = LocalLanguesyColors.current
     val strings = LocalLangStrings.current
     val scope = rememberCoroutineScope()
+    val isRecording by audioManager.isRecording.collectAsState()
 
     // Split / Exchange Timer state
     var presetIndex by remember { mutableIntStateOf(0) }
@@ -94,11 +114,19 @@ fun TranscriptCorrectionScreen(
     var phase by remember { mutableIntStateOf(0) } // 0=Prepare, 1=Speak, 2=Review
     var timerRunning by remember { mutableStateOf(false) }
     var secondsLeft by remember(presetIndex) { mutableIntStateOf(preset.prepareSec) }
+    var promptIndex by remember { mutableIntStateOf(0) }
+    var lastSavedPath by remember { mutableStateOf<String?>(null) }
 
     var showNewDialog by remember { mutableStateOf(false) }
     var draftTitle by remember { mutableStateOf("") }
     var draftRaw by remember { mutableStateOf("") }
     var editingLine by remember { mutableStateOf<TranscriptCorrectionLineEntity?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            audioManager.stopRecording()
+        }
+    }
 
     fun durationForPhase(p: Int): Int = when (p) {
         0 -> preset.prepareSec
@@ -145,19 +173,67 @@ fun TranscriptCorrectionScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Split/Exchange Timer card
+                // Split/Exchange Timer card with clear purpose, active prompt & direct voice recording
                 item(key = "split_timer", contentType = "hero") {
                     GlassCard(
                         modifier = Modifier.fillMaxWidth(),
                         elevated = true,
-                        borderColor = if (timerRunning) colors.accentBrass.copy(alpha = 0.55f) else colors.glassBorder
+                        borderColor = if (timerRunning || isRecording) colors.accentBrass.copy(alpha = 0.55f) else colors.glassBorder
                     ) {
                         Text(
                             text = strings.splitTimerTitle,
                             style = MaterialTheme.typography.titleMedium,
-                            color = colors.textPrimary
+                            color = colors.textPrimary,
+                            fontWeight = FontWeight.Bold
                         )
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = strings.splitTimerPurpose,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.textSecondary
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        // Active speaking prompt box
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.accentTeal.copy(alpha = 0.14f))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = strings.activePromptLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.accentTeal,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = QUICK_PROMPTS[promptIndex],
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { promptIndex = (promptIndex + 1) % QUICK_PROMPTS.size }
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Refresh,
+                                        contentDescription = strings.shuffleTopic,
+                                        tint = colors.accentTeal,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             SPLIT_PRESETS.forEachIndexed { idx, p ->
                                 AccentChip(
@@ -193,7 +269,28 @@ fun TranscriptCorrectionScreen(
                                     color = colors.textPrimary
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                // Direct 1-tap Audio Record / Stop inside Split Timer
+                                OutlinedButton(
+                                    onClick = {
+                                        if (isRecording) {
+                                            val saved = audioManager.stopRecording()
+                                            if (saved != null) {
+                                                lastSavedPath = saved.first
+                                                onRecordingSaved(saved.first, saved.second, "split_${System.currentTimeMillis()}")
+                                            }
+                                        } else if (onRequestMicPermission()) {
+                                            audioManager.startRecording("split_${System.currentTimeMillis()}")
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isRecording) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                        contentDescription = strings.recordAudio,
+                                        tint = if (isRecording) colors.ratingAgain else colors.accentBrass
+                                    )
+                                }
                                 Button(
                                     onClick = {
                                         if (!timerRunning) {
@@ -215,6 +312,13 @@ fun TranscriptCorrectionScreen(
                                 OutlinedButton(
                                     onClick = {
                                         timerRunning = false
+                                        if (isRecording) {
+                                            val saved = audioManager.stopRecording()
+                                            if (saved != null) {
+                                                lastSavedPath = saved.first
+                                                onRecordingSaved(saved.first, saved.second, "split_${System.currentTimeMillis()}")
+                                            }
+                                        }
                                         phase = 0
                                         secondsLeft = preset.prepareSec
                                     },
@@ -222,6 +326,19 @@ fun TranscriptCorrectionScreen(
                                 ) {
                                     Icon(Icons.Rounded.Stop, contentDescription = null, tint = colors.ratingAgain)
                                 }
+                            }
+                        }
+
+                        lastSavedPath?.let { path ->
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { audioManager.playLocalFile(path) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = colors.accentTeal)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(strings.playMyVoice, color = colors.textPrimary)
                             }
                         }
                     }
@@ -317,7 +434,6 @@ fun TranscriptCorrectionScreen(
                                 }
                             }
 
-                            // Original line (rose tint if corrected)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
