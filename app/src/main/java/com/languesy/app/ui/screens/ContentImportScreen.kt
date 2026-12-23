@@ -370,9 +370,7 @@ fun ContentImportScreen(
                                                 isReadingAloud = false
                                             } else {
                                                 isReadingAloud = true
-                                                audioManager.speakLongScript(activeText.bodyText) {
-                                                    isReadingAloud = false
-                                                }
+                                                audioManager.speakLongScript(activeText.bodyText)
                                             }
                                         },
                                         modifier = Modifier.weight(1f),
