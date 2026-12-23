@@ -1,0 +1,104 @@
+{
+  "sources": {
+    "NGSL_1.2": {
+      "url": "https://www.newgeneralservicelist.com/s/NGSL_12_stats.csv",
+      "license": "CC BY-SA 4.0",
+      "raw_rows": 2809,
+      "unique_headwords": 2809
+    },
+    "NGSL-S_1.2": {
+      "url": "https://www.newgeneralservicelist.com/s/NGSL-Spoken_12_stats.csv",
+      "license": "CC BY-SA 4.0",
+      "raw_rows": 721,
+      "unique_headwords": 721
+    },
+    "NAWL_1.2": {
+      "url": "https://www.newgeneralservicelist.com/s/NAWL_12_stats.csv",
+      "license": "CC BY-SA 4.0",
+      "raw_rows": 957,
+      "unique_headwords": 957
+    },
+    "Tatoeba_eng": {
+      "url": "https://downloads.tatoeba.org/exports/per_language/eng/eng_sentences.tsv.bz2",
+      "license": "CC BY 2.0 FR",
+      "raw_rows": 2043615
+    }
+  },
+  "filters_rejected": {
+    "length_out_of_range": 147537,
+    "contains_digits": 24794,
+    "format_or_punct": 26811,
+    "spoken_general_too_long": 94261,
+    "academic_too_short": 11422,
+    "profanity_or_sensitive": 18623,
+    "internal_proper_noun": 136013,
+    "proper_noun_name": 608596,
+    "quotes_or_brackets": 108,
+    "exact_dup_raw": 3291,
+    "archaic": 370,
+    "no_target_core_word": 19,
+    "url_or_html": 45
+  },
+  "dedup_rejected": {
+    "exact_already_used": 883,
+    "fuzzy_seqmatch": 245,
+    "fuzzy_jaccard": 57
+  },
+  "missing_words": {
+    "NGSL-S_dedup_exhausted": 1,
+    "NGSL_dedup_exhausted": 1,
+    "NGSL": 1,
+    "NAWL": 14,
+    "NAWL_dedup_exhausted": 2
+  },
+  "kept": {
+    "clean_candidate_pool": 971725,
+    "lessons": 377,
+    "sentences": 3770,
+    "unique_primary_words": 3770,
+    "chunks_per_lesson": 10,
+    "by_domain_lessons": {
+      "Spoken": 72,
+      "General": 211,
+      "Academic": 94
+    },
+    "by_domain_sentences": {
+      "Spoken": 720,
+      "General": 2110,
+      "Academic": 940
+    },
+    "by_cefr_sentences": {
+      "A1": 370,
+      "A2": 490,
+      "B1": 1190,
+      "B2": 1180,
+      "C1": 540
+    }
+  },
+  "coverage": {
+    "NGSL-S": {
+      "covered": 721,
+      "total": 721,
+      "pct": 100.0
+    },
+    "NGSL": {
+      "covered": 2808,
+      "total": 2809,
+      "pct": 99.96
+    },
+    "NAWL": {
+      "covered": 941,
+      "total": 957,
+      "pct": 98.33
+    },
+    "UNION_ALL_3": {
+      "covered": 3773,
+      "total": 3790,
+      "pct": 99.55
+    }
+  },
+  "output_files": {
+    "en_chunks_2000.json_bytes": 2648349,
+    "en_core_words.json_bytes": 800468
+  }
+}
